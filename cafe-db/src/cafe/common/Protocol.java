@@ -14,6 +14,8 @@ public final class Protocol {
     public static final int SHOT_PRICE = 500;
     public static final int MAX_SHOTS = 3;
     public static final int MAX_QTY = 10;
+    /** 서버에 동시에 로그인할 수 있는 최대 회원 수 (넘으면 로그인 거절) */
+    public static final int MAX_CLIENTS = 50;
 
     /**
      * 관리자 공지 PUSH (서버 → 로그인한 모든 회원)
@@ -23,6 +25,12 @@ public final class Protocol {
     public static final String PUSH_NOTICE = "NOTICE";
     /** 회원 화면 공지칸에 보여 줄 최근 공지 개수 */
     public static final int NOTICE_COUNT = 5;
+
+    /**
+     * 관리자 개인 메시지 PUSH (서버 → 특정 회원 1명)
+     * 형식: PUSH|MESSAGE|메시지 내용
+     */
+    public static final String PUSH_MESSAGE = "MESSAGE";
 
     private Protocol() {}
 

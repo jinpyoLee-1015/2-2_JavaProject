@@ -28,6 +28,7 @@ public class CafeServer {
     private volatile Runnable onClientsChanged = () -> {};
     private ServerSocket server;
     private volatile boolean running;
+    private volatile int maxClients = Protocol.MAX_CLIENTS;   // 동시 로그인 최대 인원
 
     // ---------------------------------------------------------------- 접속 통계 (하루 기준)
     private LocalDate statsDate = LocalDate.now();
@@ -62,6 +63,10 @@ public class CafeServer {
     public void setLog(Consumer<String> log) { this.log = log; }
     public void setOnClientsChanged(Runnable r) { this.onClientsChanged = r; }
     public boolean isRunning() { return running; }
+
+    /** 동시 로그인 최대 인원 (기본값 Protocol.MAX_CLIENTS) */
+    public int getMaxClients() { return maxClients; }
+    public void setMaxClients(int max) { this.maxClients = Math.max(1, max); }
 
     public synchronized void start(int port) throws IOException {
         if (running) return;
@@ -179,6 +184,28 @@ public class CafeServer {
         return null;
     }
 
+    /**
+     * 특정 회원 1명에게만 관리자 메시지를 보낸다. (PUSH|MESSAGE|내용)
+     * 중복 로그인 방지 덕분에 같은 학번은 한 곳에만 접속해 있으므로 정확히 한 명에게 간다.
+     * @return 문제가 있으면 오류 메시지, 정상 전송이면 null
+     */
+    public String sendMessage(String memberId, String message) {
+        String id = memberId == null ? "" : memberId.trim();
+        String msg = message == null ? "" : message.trim();
+        if (!running) return "서버가 실행 중이 아닙니다.";
+        if (id.isEmpty()) return "메시지를 받을 회원을 선택해 주세요.";
+        if (msg.isEmpty()) return "메시지 내용을 입력해 주세요.";
+        for (ClientHandler h : clients) {
+            Member u = h.user;
+            if (u != null && u.id.equals(id)) {
+                h.send(Protocol.pack("PUSH", Protocol.PUSH_MESSAGE, msg));
+                log.accept("[메시지] " + u.name + "(" + u.id + ")에게: " + msg);
+                return null;
+            }
+        }
+        return "현재 접속 중인 회원이 아닙니다.";
+    }
+
     // ---------------------------------------------------------------- 접속자 1명 담당
 
     private class ClientHandler extends Thread {
@@ -272,6 +299,13 @@ public class CafeServer {
                         if (isLoggedIn(m.id, this)) {
                             err("이미 다른 곳에서 로그인 중인 계정입니다.");
                             log.accept("[차단] 중복 로그인 시도: " + m.name + " (" + m.id + ")");
+                            return;
+                        }
+                        // 동시 접속 인원이 다 찼으면 거절한다 (같은 창에서 다시 로그인하는 경우는 제외)
+                        if (user == null && loggedInCount() >= maxClients) {
+                            err("접속자가 많습니다. 잠시 후 다시 시도해 주세요. (최대 " + maxClients + "명)");
+                            log.accept("[차단] 최대 접속자 초과: " + m.name + " (" + m.id + "), 현재 "
+                                    + loggedInCount() + "/" + maxClients + "명");
                             return;
                         }
                         user = m;
