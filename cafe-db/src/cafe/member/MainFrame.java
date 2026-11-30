@@ -153,6 +153,16 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         shotSpin.addChangeListener(e -> updateMenuControls());
         qtySpin.addChangeListener(e -> updateMenuControls());
         addBtn.addActionListener(e -> addToCart());
+        // 메뉴를 더블클릭해도 장바구니에 담기 (품절이면 안내만 한다)
+        menuTable.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                if (e.getClickCount() != 2 || !SwingUtilities.isLeftMouseButton(e)) return;
+                MenuItem m = selectedMenu();
+                if (m == null) return;
+                if (m.isSoldOut()) JOptionPane.showMessageDialog(MainFrame.this, "품절된 메뉴입니다.");
+                else addToCart();
+            }
+        });
 
         JPanel opt = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 8));
         opt.add(new JLabel("사이즈"));
@@ -175,6 +185,9 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         search.add(new JLabel("메뉴 검색"));
         search.add(searchField);
         search.add(clearSearch);
+        JLabel hint = new JLabel("  메뉴를 더블클릭하면 장바구니에 담깁니다");
+        hint.setForeground(Color.GRAY);
+        search.add(hint);
 
         // 아래쪽: 왼쪽은 옵션·장바구니 담기, 오른쪽 빈 공간은 공지칸
         JPanel optWrap = new JPanel(new GridBagLayout());   // 옵션 줄을 공지칸 높이의 가운데에 맞춘다
