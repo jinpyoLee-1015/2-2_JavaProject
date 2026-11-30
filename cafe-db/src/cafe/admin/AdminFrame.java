@@ -54,6 +54,9 @@ public class AdminFrame extends JFrame {
     private final Set<Integer> knownOrderNumbers = new HashSet<>();
     private final DefaultTableModel menuModel = readOnlyModel("ID", "카테고리", "메뉴", "가격", "재고", "상태");
     private final JTable menuTable = new JTable(menuModel);
+    private final JLabel lowStockBanner = new JLabel(" ");   // 메뉴·재고 탭 위쪽 재고 부족 경고
+    private final JTabbedPane mainTabs = new JTabbedPane();
+    private static final int TAB_MENU = 1;                    // "메뉴 · 재고" 탭 위치
     private final DefaultTableModel memberModel = readOnlyModel("학번", "이름", "이메일");
     private final JLabel memberCount = new JLabel(" ");
     private final JTextField memberSearchField = new JTextField(18);
@@ -92,6 +95,14 @@ public class AdminFrame extends JFrame {
                 });
             }
             @Override public void membersChanged() { SwingUtilities.invokeLater(AdminFrame.this::refreshMembers); }
+            @Override public void lowStock(List<MenuItem> items) {
+                SwingUtilities.invokeLater(() -> {
+                    for (MenuItem m : items) {
+                        appendLog("[재고 부족] " + m.name + " 남은 재고 " + m.stock + "개" + (m.stock <= 0 ? " (품절)" : ""));
+                    }
+                    refreshMenu();   // 배너·탭 제목 갱신 (주문벨은 주문 알림에서 이미 울림)
+                });
+            }
         });
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         addWindowListener(new WindowAdapter() {
@@ -99,7 +110,7 @@ public class AdminFrame extends JFrame {
         });
         setLayout(new BorderLayout(0, 0));
         add(buildTopBar(), BorderLayout.NORTH);
-        JTabbedPane tabs = new JTabbedPane();
+        JTabbedPane tabs = mainTabs;
         tabs.addTab("주문 관리", buildOrderTab());
         tabs.addTab("메뉴 · 재고", buildMenuTab());
         tabs.addTab("회원", buildMemberTab());
@@ -594,6 +605,8 @@ public class AdminFrame extends JFrame {
         JButton del = new JButton("메뉴 삭제");
         JButton stock = new JButton("재고 수정");
         JButton sold = new JButton("품절 처리 / 해제");
+        JButton history = new JButton("재고 변동 기록");
+        history.addActionListener(e -> showStockLogDialog());
         add.addActionListener(e -> {
             MenuItem m = menuDialog(null);
             if (m != null) store.addMenu(m.category, m.name, m.price, m.stock);
@@ -630,10 +643,37 @@ public class AdminFrame extends JFrame {
         });
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
         for (JButton b : new JButton[] { add, edit, del, stock, sold }) buttons.add(b);
+        buttons.add(Box.createHorizontalStrut(16));
+        buttons.add(history);
+        // 재고 부족 경고줄 (부족한 메뉴가 있을 때만 보인다)
+        lowStockBanner.setOpaque(true);
+        lowStockBanner.setBackground(new Color(255, 235, 235));
+        lowStockBanner.setForeground(new Color(170, 30, 30));
+        lowStockBanner.setFont(lowStockBanner.getFont().deriveFont(Font.BOLD));
+        lowStockBanner.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
+        lowStockBanner.setVisible(false);
+        // 재고 부족 행은 재고·상태 칸을 빨간 글씨로
+        DefaultTableCellRenderer lowRenderer = new DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
+                super.getTableCellRendererComponent(t, v, sel, foc, r, c);
+                Object st = t.getValueAt(r, 4);
+                boolean low = st instanceof Integer && (Integer) st <= DataStore.LOW_STOCK;
+                setForeground(sel ? t.getSelectionForeground() : low ? new Color(190, 30, 30) : t.getForeground());
+                setFont(getFont().deriveFont(low ? Font.BOLD : Font.PLAIN));
+                setHorizontalAlignment(c == 4 ? SwingConstants.RIGHT : SwingConstants.LEFT);
+                return this;
+            }
+        };
+        menuTable.getColumnModel().getColumn(4).setCellRenderer(lowRenderer);
+        menuTable.getColumnModel().getColumn(5).setCellRenderer(lowRenderer);
+        JPanel north = new JPanel(new BorderLayout());
+        north.add(buttons, BorderLayout.NORTH);
+        north.add(lowStockBanner, BorderLayout.SOUTH);
         JPanel p = new JPanel(new BorderLayout());
-        p.add(buttons, BorderLayout.NORTH);
+        p.add(north, BorderLayout.NORTH);
         p.add(new JScrollPane(menuTable), BorderLayout.CENTER);
-        JLabel hint = new JLabel("  재고가 0이 되면 자동으로 품절 처리되고, 회원 화면에서 주문 버튼이 비활성화됩니다.");
+        JLabel hint = new JLabel("  재고가 " + DataStore.LOW_STOCK + "개 이하이면 '재고 부족'으로 표시되고, 0이 되면 자동으로 품절 처리됩니다."
+                + " 재고가 바뀔 때마다 '재고 변동 기록'에 남습니다.");
         hint.setForeground(Color.GRAY);
         p.add(hint, BorderLayout.SOUTH);
         return p;
@@ -691,19 +731,128 @@ public class AdminFrame extends JFrame {
 		    state = "품절 (수동)";
 		} else if (m.stock <= 0) {
 		    state = "품절 (재고 소진)";
-		} else if (m.stock <= 5) {
+		} else if (m.stock <= DataStore.LOW_STOCK) {
 		    state = "재고 부족";
 		} else {
 		    state = "판매 중";
 		}
             menuModel.addRow(new Object[] { m.id, m.category, m.name, UiUtil.won(m.price), m.stock, state });
         }
+        updateLowStockBanner();
         if (keepId >= 0) {
             for (int i = 0; i < menuModel.getRowCount(); i++) {
                 if ((Integer) menuModel.getValueAt(i, 0) == keepId) { menuTable.setRowSelectionInterval(i, i); break; }
             }
         }
     }
+    /** 재고 부족 경고줄과 탭 제목 갱신 (수동 품절 메뉴는 일부러 판매를 멈춘 것이므로 제외) */
+    private void updateLowStockBanner() {
+        List<String> names = new ArrayList<>();
+        for (MenuItem m : store.menuSnapshot()) {
+            if (m.manualSoldOut || m.stock > DataStore.LOW_STOCK) continue;
+            names.add(m.name + " " + (m.stock <= 0 ? "품절" : m.stock + "개"));
+        }
+        lowStockBanner.setText("재고 부족 " + names.size() + "개 메뉴:  " + String.join("  ·  ", names));
+        lowStockBanner.setVisible(!names.isEmpty());
+        if (mainTabs.getTabCount() > TAB_MENU) {
+            mainTabs.setTitleAt(TAB_MENU, names.isEmpty() ? "메뉴 · 재고" : "메뉴 · 재고 (부족 " + names.size() + ")");
+            mainTabs.setForegroundAt(TAB_MENU, names.isEmpty() ? null : new Color(190, 30, 30));
+        }
+    }
+
+    /** 재고 변동 기록 창: 메뉴를 고르면 그 메뉴만, 최근 300줄 (최신 순). CSV 저장 가능 */
+    private void showStockLogDialog() {
+        final int limit = 300;
+        JDialog d = new JDialog(this, "재고 변동 기록", false);
+        JComboBox<Object> menuBox = new JComboBox<>();
+        menuBox.addItem("전체 메뉴");
+        for (MenuItem m : store.menuSnapshot()) menuBox.addItem(m);
+        menuBox.setRenderer(new DefaultListCellRenderer() {
+            @Override public Component getListCellRendererComponent(JList<?> l, Object v, int i, boolean s, boolean f) {
+                super.getListCellRendererComponent(l, v, i, s, f);
+                if (v instanceof MenuItem) setText(((MenuItem) v).name + " (현재 " + ((MenuItem) v).stock + "개)");
+                return this;
+            }
+        });
+        MenuItem cur = null;
+        int row = menuTable.getSelectedRow();
+        if (row >= 0) {   // 메뉴 표에서 고른 메뉴가 있으면 그 메뉴부터 보여 준다
+            int id = (Integer) menuModel.getValueAt(menuTable.convertRowIndexToModel(row), 0);
+            for (int i = 1; i < menuBox.getItemCount(); i++) {
+                if (((MenuItem) menuBox.getItemAt(i)).id == id) cur = (MenuItem) menuBox.getItemAt(i);
+            }
+        }
+        if (cur != null) menuBox.setSelectedItem(cur);
+        DefaultTableModel model = readOnlyModel("시각", "메뉴", "사유", "변동", "변동 후 재고", "주문");
+        JTable table = new JTable(model);
+        table.setRowHeight(24);
+        table.getTableHeader().setReorderingAllowed(false);
+        int[] w = { 150, 160, 90, 60, 90, 130 };
+        for (int i = 0; i < w.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(w[i]);
+        DefaultTableCellRenderer changeRenderer = new DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
+                super.getTableCellRendererComponent(t, v, sel, foc, r, c);
+                setHorizontalAlignment(SwingConstants.RIGHT);
+                String txt = String.valueOf(v);
+                if (!sel) setForeground(txt.startsWith("+") ? new Color(30, 120, 50) : txt.startsWith("-") ? new Color(190, 30, 30) : t.getForeground());
+                return this;
+            }
+        };
+        table.getColumnModel().getColumn(3).setCellRenderer(changeRenderer);
+        DefaultTableCellRenderer right = new DefaultTableCellRenderer();
+        right.setHorizontalAlignment(SwingConstants.RIGHT);
+        table.getColumnModel().getColumn(4).setCellRenderer(right);
+        JLabel summary = new JLabel(" ");
+        SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm:ss");
+        Runnable load = () -> {
+            Object v = menuBox.getSelectedItem();
+            Integer id = v instanceof MenuItem ? ((MenuItem) v).id : null;
+            List<StockLog> logs = store.stockLogs(id, limit);
+            model.setRowCount(0);
+            for (StockLog l : logs) {
+                String order = l.orderNo > 0 ? (l.dailyNo > 0 ? "대기번호 " + l.dailyNo + "번" : "주문 #" + l.orderNo) : "";
+                model.addRow(new Object[] { fmt.format(new Date(l.time)), l.menuName, l.reason.label, l.changeText(), l.stockAfter, order });
+            }
+            summary.setText("  " + (id == null ? "전체 메뉴" : ((MenuItem) v).name) + " · 최근 " + logs.size() + "건 (최대 " + limit + "건, 최신 순)");
+        };
+        menuBox.addActionListener(e -> load.run());
+        JButton refresh = new JButton("새로고침");
+        refresh.addActionListener(e -> load.run());
+        JButton export = new JButton("CSV 저장");
+        export.addActionListener(e -> {
+            Object v = menuBox.getSelectedItem();
+            Integer id = v instanceof MenuItem ? ((MenuItem) v).id : null;
+            String title = id == null ? "전체 메뉴" : ((MenuItem) v).name;
+            JFileChooser fc = new JFileChooser();
+            fc.setSelectedFile(new File("재고기록_" + title.replaceAll("[\\\\/:*?\"<>|\\s]", "") + "_"
+                    + LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")) + ".csv"));
+            if (fc.showSaveDialog(d) != JFileChooser.APPROVE_OPTION) return;
+            try {
+                store.exportStockLogCsv(id, title, limit, fc.getSelectedFile().toPath());
+                JOptionPane.showMessageDialog(d, "저장했습니다.\n" + fc.getSelectedFile());
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(d, "저장 실패: " + ex.getMessage(), "오류", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+        JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
+        top.add(new JLabel("메뉴"));
+        top.add(menuBox);
+        top.add(refresh);
+        top.add(export);
+        JPanel north = new JPanel(new BorderLayout());
+        north.add(top, BorderLayout.NORTH);
+        north.add(summary, BorderLayout.SOUTH);
+        d.setLayout(new BorderLayout());
+        d.add(north, BorderLayout.NORTH);
+        JScrollPane sp = new JScrollPane(table);
+        sp.setBorder(BorderFactory.createEmptyBorder(4, 8, 8, 8));
+        d.add(sp, BorderLayout.CENTER);
+        load.run();
+        d.setSize(760, 520);
+        d.setLocationRelativeTo(this);
+        d.setVisible(true);
+    }
+
     // ---------------------------------------------------------------- 매출 통계 탭
     // 일별 / 주별 / 월별 중 하나와 기간을 고르면 메뉴별 판매 수량·매출, 날짜별 매출, 주문 목록을 보여 주고 CSV 로 내보낸다.
     private SalesPeriod statsPeriod() {

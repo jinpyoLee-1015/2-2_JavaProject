@@ -14,6 +14,7 @@ import java.util.List;
  *  3) CHECK 제약 추가 (재고·가격·수량이 음수가 되지 않도록)
  *  4) members.pw_hash 를 VARCHAR(64) → VARCHAR(255) 로 넓힘 (salt + PBKDF2 형식은 64자보다 길다)
  *  5) 관리자 공지를 저장하는 notices 테이블 만들기
+ *  6) 재고 변동을 기록하는 stock_log 테이블 만들기
  * 이미 적용된 단계는 건너뛰므로 몇 번을 실행해도 안전하다.
  * 한 단계가 실패해도 프로그램은 계속 실행되고, 결과는 messages() 로 확인할 수 있다.
  */
@@ -41,6 +42,34 @@ final class SchemaMigration {
         addChecks(c);
         widenPwHash(c);
         createNotices(c);
+        createStockLog(c);
+    }
+
+    // ---------------------------------------------------------------- 6) 재고 변동 기록 테이블
+
+    /** stock_log 테이블 정의 (schema.sql / SetupDB 와 같은 내용). 메뉴를 지워도 기록은 남도록 FK 는 걸지 않는다. */
+    static final String STOCK_LOG_COLUMNS = "log_no INT NOT NULL AUTO_INCREMENT,"
+            + " menu_id INT NOT NULL COMMENT '메뉴 번호',"
+            + " menu_name VARCHAR(50) NOT NULL COMMENT '기록할 때의 메뉴 이름',"
+            + " change_qty INT NOT NULL COMMENT '변동 수량 (+/-)',"
+            + " stock_after INT NOT NULL COMMENT '변동 후 재고',"
+            + " reason ENUM('ORDER','CANCEL','ADMIN','NEW_MENU') NOT NULL COMMENT '주문/주문 취소/관리자 수정/메뉴 추가',"
+            + " order_no INT NULL COMMENT '주문·취소로 바뀐 경우 주문 번호',"
+            + " created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            + " PRIMARY KEY (log_no),"
+            + " KEY idx_stock_log_menu (menu_id, created_at),"
+            + " KEY idx_stock_log_time (created_at),"
+            + " CONSTRAINT chk_stock_log_after CHECK (stock_after >= 0)";
+
+    private void createStockLog(Connection c) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'stock_log'");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            if (rs.getInt(1) > 0) return;
+        }
+        exec(c, "CREATE TABLE stock_log (" + STOCK_LOG_COLUMNS + ") COMMENT '재고 변동 기록'");
+        messages.add("재고 변동을 기록하는 stock_log 테이블 생성");
     }
 
     // ---------------------------------------------------------------- 5) 공지 테이블

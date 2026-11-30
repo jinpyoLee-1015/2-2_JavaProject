@@ -83,6 +83,23 @@ CREATE TABLE IF NOT EXISTS notices (
     KEY idx_notices_time (created_at)
 ) COMMENT '관리자 공지';
 
+-- 재고 변동 기록 (주문·취소·관리자 수정·메뉴 추가 때마다 한 줄씩 남는다)
+-- 메뉴를 지워도 기록은 남도록 외래키는 걸지 않는다.
+CREATE TABLE IF NOT EXISTS stock_log (
+    log_no      INT         NOT NULL AUTO_INCREMENT,
+    menu_id     INT         NOT NULL COMMENT '메뉴 번호',
+    menu_name   VARCHAR(50) NOT NULL COMMENT '기록할 때의 메뉴 이름',
+    change_qty  INT         NOT NULL COMMENT '변동 수량 (+/-)',
+    stock_after INT         NOT NULL COMMENT '변동 후 재고',
+    reason      ENUM('ORDER','CANCEL','ADMIN','NEW_MENU') NOT NULL COMMENT '주문/주문 취소/관리자 수정/메뉴 추가',
+    order_no    INT         NULL     COMMENT '주문·취소로 바뀐 경우 주문 번호',
+    created_at  DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (log_no),
+    KEY idx_stock_log_menu (menu_id, created_at),
+    KEY idx_stock_log_time (created_at),
+    CONSTRAINT chk_stock_log_after CHECK (stock_after >= 0)
+) COMMENT '재고 변동 기록';
+
 -- CHECK 제약은 MySQL 8.0.16 이상에서만 실제로 검사된다. (그 미만 버전은 문법만 받아들이고 무시)
 -- 예전 구조로 이미 만든 DB 는 관리자 프로그램이 시작할 때 SchemaMigration 이 새 구조로 자동 변경한다.
 

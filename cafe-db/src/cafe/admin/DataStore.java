@@ -26,7 +26,12 @@ public class DataStore {
         default void menuChanged() {}
         default void orderChanged(Order o) {}
         default void membersChanged() {}
+        /** 주문으로 재고가 LOW_STOCK 개 이하로 막 떨어진 메뉴들 (남은 재고 포함) */
+        default void lowStock(List<MenuItem> items) {}
     }
+
+    /** 재고가 이 수 이하이면 '재고 부족'으로 본다 (관리자 경고 기준) */
+    public static final int LOW_STOCK = 5;
 
     public static class OrderException extends Exception {
         public OrderException(String msg) { super(msg); }
@@ -338,6 +343,81 @@ public class DataStore {
 
     // ---------------------------------------------------------------- 메뉴 / 재고
 
+    /**
+     * 재고 변동 한 줄을 stock_log 에 남긴다. (재고를 바꾼 것과 같은 연결·트랜잭션에서 호출)
+     * 기록에 실패해도 주문·재고 수정 자체는 막지 않는다. (MySQL 은 실패한 문장 하나만 무효가 되고 트랜잭션은 계속된다)
+     */
+    private void logStock(Connection c, int menuId, String menuName, int change, int after,
+                          StockLog.Reason reason, int orderNo) {
+        if (change == 0) return;
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO stock_log (menu_id, menu_name, change_qty, stock_after, reason, order_no) VALUES (?, ?, ?, ?, ?, ?)")) {
+            ps.setInt(1, menuId);
+            ps.setString(2, menuName);
+            ps.setInt(3, change);
+            ps.setInt(4, Math.max(0, after));
+            ps.setString(5, reason.name());
+            if (orderNo > 0) ps.setInt(6, orderNo); else ps.setNull(6, Types.INTEGER);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            log.accept("[DB 오류] 재고 변동 기록 실패 (" + menuName + "): " + e.getMessage());
+        }
+    }
+
+    /** 지금 재고 (메뉴가 없으면 -1) */
+    private static int currentStock(Connection c, int id) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT stock FROM menu WHERE id = ?")) {
+            ps.setInt(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : -1;
+            }
+        }
+    }
+
+    /**
+     * 재고 변동 기록 (최신 순).
+     * @param menuId 이 메뉴만 (null 이면 전체)
+     */
+    public List<StockLog> stockLogs(Integer menuId, int limit) {
+        List<StockLog> list = new ArrayList<>();
+        try (Connection c = DBConnect.get();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT l.log_no, l.menu_id, l.menu_name, l.change_qty, l.stock_after, l.reason, l.order_no, "
+                             + "o.daily_no, l.created_at FROM stock_log l LEFT JOIN orders o ON o.order_no = l.order_no "
+                             + (menuId == null ? "" : "WHERE l.menu_id = ? ")
+                             + "ORDER BY l.created_at DESC, l.log_no DESC LIMIT ?")) {
+            int i = 1;
+            if (menuId != null) ps.setInt(i++, menuId);
+            ps.setInt(i, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    list.add(new StockLog(rs.getInt(1), rs.getInt(2), rs.getString(3), rs.getInt(4), rs.getInt(5),
+                            StockLog.Reason.fromName(rs.getString(6)), rs.getInt(7), rs.getInt(8), rs.getTimestamp(9).getTime()));
+                }
+            }
+        } catch (SQLException e) {
+            dbError(e);
+        }
+        return list;
+    }
+
+    /** 재고 변동 기록을 엑셀용 CSV 로 저장 (menuId 가 null 이면 전체 메뉴, 최근 limit 줄) */
+    public void exportStockLogCsv(Integer menuId, String title, int limit, Path file) throws IOException {
+        List<StockLog> list = stockLogs(menuId, limit);
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+        List<String> lines = new ArrayList<>();
+        lines.add("\uFEFF" + CsvUtil.line("재고 변동 기록", title, list.size() + "건 (최신 순)"));
+        lines.add("");
+        lines.add(CsvUtil.line("시각", "메뉴", "사유", "변동", "변동 후 재고", "주문 번호", "대기번호"));
+        for (StockLog l : list) {
+            lines.add(CsvUtil.line(CsvUtil.text(fmt.format(new Date(l.time))), l.menuName, l.reason.label,
+                    CsvUtil.text(l.changeText()), String.valueOf(l.stockAfter),
+                    l.orderNo > 0 ? String.valueOf(l.orderNo) : "", l.dailyNo > 0 ? String.valueOf(l.dailyNo) : ""));
+        }
+        Files.write(file, lines, StandardCharsets.UTF_8);
+        log.accept("재고 변동 기록 CSV 저장: " + title + " → " + file.getFileName());
+    }
+
     private static MenuItem readMenu(ResultSet rs) throws SQLException {
         return new MenuItem(rs.getInt("id"), rs.getString("category"), rs.getString("name"),
                 rs.getInt("price"), rs.getInt("stock"), rs.getBoolean("manual_sold_out"));
@@ -360,12 +440,17 @@ public class DataStore {
         synchronized (this) {
             try (Connection c = DBConnect.get();
                  PreparedStatement ps = c.prepareStatement(
-                         "INSERT INTO menu (category, name, price, stock, manual_sold_out) VALUES (?, ?, ?, ?, FALSE)")) {
+                         "INSERT INTO menu (category, name, price, stock, manual_sold_out) VALUES (?, ?, ?, ?, FALSE)",
+                         Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, Protocol.clean(category));
                 ps.setString(2, Protocol.clean(name));
                 ps.setInt(3, Math.max(0, price));
                 ps.setInt(4, Math.max(0, stock));
                 ps.executeUpdate();
+                try (ResultSet k = ps.getGeneratedKeys()) {
+                    if (k.next()) logStock(c, k.getInt(1), Protocol.clean(name), Math.max(0, stock), Math.max(0, stock),
+                            StockLog.Reason.NEW_MENU, 0);
+                }
             } catch (SQLException e) {
                 dbError(e);
                 return;
@@ -380,12 +465,15 @@ public class DataStore {
             try (Connection c = DBConnect.get();
                  PreparedStatement ps = c.prepareStatement(
                          "UPDATE menu SET category = ?, name = ?, price = ?, stock = ? WHERE id = ?")) {
+                int before = currentStock(c, id);
                 ps.setString(1, Protocol.clean(category));
                 ps.setString(2, Protocol.clean(name));
                 ps.setInt(3, Math.max(0, price));
                 ps.setInt(4, Math.max(0, stock));
                 ps.setInt(5, id);
                 if (ps.executeUpdate() == 0) return;
+                if (before >= 0) logStock(c, id, Protocol.clean(name), Math.max(0, stock) - before, Math.max(0, stock),
+                        StockLog.Reason.ADMIN, 0);
             } catch (SQLException e) {
                 dbError(e);
                 return;
@@ -399,12 +487,14 @@ public class DataStore {
         String name;
         synchronized (this) {
             try (Connection c = DBConnect.get()) {
+                int before = currentStock(c, id);
                 try (PreparedStatement ps = c.prepareStatement("UPDATE menu SET stock = ? WHERE id = ?")) {
                     ps.setInt(1, Math.max(0, stock));
                     ps.setInt(2, id);
                     if (ps.executeUpdate() == 0) return;
                 }
                 name = menuName(c, id);
+                if (before >= 0) logStock(c, id, name, Math.max(0, stock) - before, Math.max(0, stock), StockLog.Reason.ADMIN, 0);
             } catch (SQLException e) {
                 dbError(e);
                 return;
@@ -494,6 +584,7 @@ public class DataStore {
     /** 주문 1건 저장: 재고 확인 → 재고 차감 → 주문/주문상세 저장을 하나의 트랜잭션으로 처리 */
     public Order placeOrder(Member m, List<OrderItem> requested) throws OrderException {
         Order created;
+        final List<MenuItem> low = new ArrayList<>();   // 이번 주문으로 재고 부족 기준 이하가 된 메뉴
         synchronized (this) {
             if (requested == null || requested.isEmpty()) throw new OrderException("장바구니가 비어 있습니다.");
             try (Connection c = DBConnect.get()) {
@@ -564,6 +655,15 @@ public class DataStore {
                         }
                         ps.executeBatch();
                     }
+                    // 재고 변동 기록 + 재고 부족 기준(LOW_STOCK)을 이번에 막 넘었는지 확인
+                    for (Map.Entry<Integer, Integer> e : need.entrySet()) {
+                        MenuItem mi = rows.get(e.getKey());
+                        int after = mi.stock - e.getValue();
+                        logStock(c, mi.id, mi.name, -e.getValue(), after, StockLog.Reason.ORDER, no);
+                        if (mi.stock > LOW_STOCK && after <= LOW_STOCK) {
+                            low.add(new MenuItem(mi.id, mi.category, mi.name, mi.price, after, mi.manualSoldOut));
+                        }
+                    }
                     c.commit();
                     created = new Order(no, dailyNo, m.id, m.name, clean, Status.WAITING, now);
                 } catch (OrderException | SQLException | RuntimeException e) {
@@ -583,6 +683,10 @@ public class DataStore {
         listeners.forEach(Listener::menuChanged);
         Order snap = created.copy();
         listeners.forEach(l -> l.orderChanged(snap));
+        if (!low.isEmpty()) {
+            for (MenuItem mi : low) log.accept("[재고 부족] " + mi.name + " 남은 재고 " + mi.stock + "개");
+            listeners.forEach(l -> l.lowStock(low));
+        }
         return snap;
     }
 
@@ -639,18 +743,23 @@ public class DataStore {
                     if (memberId != null && status != Status.WAITING) { c.rollback(); return "제조가 시작된 주문은 취소할 수 없습니다."; }
 
                     // 재고 복구 (이미 삭제된 메뉴는 UPDATE 대상이 없으므로 그냥 건너뜀)
+                    Map<Integer, Integer> back = new LinkedHashMap<>();   // 메뉴 → 돌려줄 수량
                     try (PreparedStatement sel = c.prepareStatement(
-                            "SELECT menu_id, SUM(qty) FROM order_items WHERE order_no = ? GROUP BY menu_id");
-                         PreparedStatement upd = c.prepareStatement("UPDATE menu SET stock = stock + ? WHERE id = ?")) {
+                            "SELECT menu_id, SUM(qty) FROM order_items WHERE order_no = ? GROUP BY menu_id")) {
                         sel.setInt(1, no);
                         try (ResultSet rs = sel.executeQuery()) {
-                            while (rs.next()) {
-                                upd.setInt(1, rs.getInt(2));
-                                upd.setInt(2, rs.getInt(1));
-                                upd.addBatch();
+                            while (rs.next()) back.put(rs.getInt(1), rs.getInt(2));
+                        }
+                    }
+                    try (PreparedStatement upd = c.prepareStatement("UPDATE menu SET stock = stock + ? WHERE id = ?")) {
+                        for (Map.Entry<Integer, Integer> e : back.entrySet()) {
+                            upd.setInt(1, e.getValue());
+                            upd.setInt(2, e.getKey());
+                            if (upd.executeUpdate() > 0) {   // 메뉴가 남아 있을 때만 기록
+                                logStock(c, e.getKey(), menuName(c, e.getKey()), e.getValue(), currentStock(c, e.getKey()),
+                                        StockLog.Reason.CANCEL, no);
                             }
                         }
-                        upd.executeBatch();
                     }
                     try (PreparedStatement ps = c.prepareStatement("UPDATE orders SET status = 'CANCELED' WHERE order_no = ?")) {
                         ps.setInt(1, no);
