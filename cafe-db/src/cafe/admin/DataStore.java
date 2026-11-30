@@ -827,6 +827,92 @@ public class DataStore {
         return list;
     }
 
+    /** 공지가 있는 날짜와 그날 공지 수 (최근 날짜가 먼저) */
+    public LinkedHashMap<LocalDate, Integer> noticeDates() {
+        LinkedHashMap<LocalDate, Integer> map = new LinkedHashMap<>();
+        try (Connection c = DBConnect.get();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT DATE(created_at) AS d, COUNT(*) FROM notices GROUP BY DATE(created_at) ORDER BY d DESC");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) map.put(rs.getDate(1).toLocalDate(), rs.getInt(2));
+        } catch (SQLException e) {
+            dbError(e);
+        }
+        return map;
+    }
+
+    /** 기간(from ~ to, 두 날짜 포함)에 올린 공지 (올린 순서대로) */
+    public List<Notice> notices(LocalDate from, LocalDate to) {
+        List<Notice> list = new ArrayList<>();
+        try (Connection c = DBConnect.get();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT notice_no, content, created_at FROM notices "
+                             + "WHERE created_at >= ? AND created_at < ? ORDER BY created_at, notice_no")) {
+            ps.setTimestamp(1, Timestamp.valueOf(from.atStartOfDay()));
+            ps.setTimestamp(2, Timestamp.valueOf(to.plusDays(1).atStartOfDay()));   // 끝 날짜 하루 전체 포함
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    list.add(new Notice(rs.getInt(1), rs.getString(2), rs.getTimestamp(3).getTime()));
+                }
+            }
+        } catch (SQLException e) {
+            dbError(e);
+        }
+        return list;
+    }
+
+    /** 저장된 모든 공지 (올린 순서대로) */
+    public List<Notice> allNotices() {
+        return notices(LocalDate.of(2000, 1, 1), LocalDate.of(2999, 12, 31));
+    }
+
+    /**
+     * 공지를 모두 삭제하고 번호도 1번부터 다시 시작한다. (매일 오픈 때 초기화용, 되돌릴 수 없음)
+     * 지우기 전에 exportNoticesCsv(null, 0, 파일) 로 전체 공지를 CSV 로 보관해 두는 것을 권장한다.
+     * @return 삭제한 공지 수 (DB 오류면 -1)
+     */
+    public synchronized int clearNotices() {
+        try (Connection c = DBConnect.get(); Statement st = c.createStatement()) {
+            int n = st.executeUpdate("DELETE FROM notices");
+            st.executeUpdate("ALTER TABLE notices AUTO_INCREMENT = 1");
+            log.accept("공지 초기화: " + n + "건 삭제");
+            return n;
+        } catch (SQLException e) {
+            dbError(e);
+            return -1;
+        }
+    }
+
+    /**
+     * 공지 목록을 엑셀용 CSV 로 저장.
+     * @param date  이 날짜의 공지만 저장 (null 이면 아래 limit 기준)
+     * @param limit date 가 null 일 때: 최근 공지 limit 개, 0 이하면 저장된 공지 전체 (보관용)
+     */
+    public void exportNoticesCsv(LocalDate date, int limit, Path file) throws IOException {
+        List<Notice> list = date != null ? notices(date, date) : limit > 0 ? recentNotices(limit) : allNotices();
+        String title = date != null ? date.format(DateTimeFormatter.ofPattern("yyyy년 MM월 dd일 (E)", Locale.KOREAN)) + " 공지"
+                : limit > 0 ? "최근 공지 " + limit + "개"
+                : "전체 공지 (보관용, " + new SimpleDateFormat("yyyy-MM-dd HH:mm").format(new Date()) + " 저장)";
+        List<String> lines = new ArrayList<>();
+        lines.add("\uFEFF" + CsvUtil.line("공지 목록", CsvUtil.text(title), list.size() + "건"));
+        lines.add("");
+        addNoticeLines(lines, list);
+        Files.write(file, lines, StandardCharsets.UTF_8);
+        log.accept("공지 CSV 저장: " + title + " → " + file.getFileName());
+    }
+
+    /** CSV 에 공지 표 (번호, 날짜, 시각, 내용) 를 붙인다 */
+    private static void addNoticeLines(List<String> lines, List<Notice> list) {
+        SimpleDateFormat day = new SimpleDateFormat("yyyy-MM-dd (E)", Locale.KOREAN);
+        SimpleDateFormat time = new SimpleDateFormat("HH:mm");
+        lines.add(CsvUtil.line("공지 번호", "날짜", "시각", "내용"));
+        for (Notice n : list) {
+            Date d = new Date(n.time);
+            lines.add(CsvUtil.line(String.valueOf(n.no), CsvUtil.text(day.format(d)), CsvUtil.text(time.format(d)), n.content));
+        }
+        if (list.isEmpty()) lines.add(CsvUtil.line("(공지 없음)"));
+    }
+
     /** 하루치 매출 통계 */
     public SalesReport salesReport(LocalDate date) {
         return salesReport(date, date);
@@ -912,7 +998,7 @@ public class DataStore {
         exportSalesCsv(SalesPeriod.DAY, date, file);
     }
 
-    /** 기간 매출 통계를 엑셀용 CSV 로 저장 (요약 / 날짜별 매출 / 시간대별 매출 / 메뉴별 판매 / 주문 목록, BOM 포함) */
+    /** 기간 매출 통계를 엑셀용 CSV 로 저장 (요약 / 날짜별·시간대별 매출 / 메뉴별 판매 / 기간 중 공지 / 주문 목록, BOM 포함) */
     public void exportSalesCsv(SalesPeriod period, LocalDate start, Path file) throws IOException {
         start = period.start(start);
         SalesReport r = salesReport(start, period.end(start));
@@ -946,6 +1032,9 @@ public class DataStore {
         for (SalesReport.MenuLine m : r.menuLines) {
             lines.add(CsvUtil.line(m.menuName, String.valueOf(m.qty), String.valueOf(m.amount)));
         }
+        lines.add("");
+        lines.add(CsvUtil.line("기간 중 공지"));
+        addNoticeLines(lines, notices(r.from, r.to));
         lines.add("");
         lines.add(CsvUtil.line("대기번호", "주문 시각", "학번", "이름", "주문 내용", "금액", "상태"));
         for (Order o : r.orders) {

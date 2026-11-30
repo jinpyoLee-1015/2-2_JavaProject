@@ -27,6 +27,17 @@ public class AdminFrame extends JFrame {
     private final JButton serverBtn = new JButton("서버 시작");
     private final JTextField noticeField = new JTextField(40);
     private final JButton noticeBtn = new JButton("공지 보내기");
+
+    // 공지 탭: 최근 공지 20개 또는 날짜를 골라 그날 올린 공지를 본다
+    private static final int NOTICE_RECENT = 20;
+    private static final String NOTICE_RECENT_ITEM = "최근 공지 " + NOTICE_RECENT + "개";
+    private final JComboBox<Object> noticeViewBox = new JComboBox<>();   // NOTICE_RECENT_ITEM 또는 LocalDate
+    private final DefaultTableModel noticeModel = readOnlyModel("번호", "날짜", "시각", "내용");
+    private final List<Notice> noticeRows = new ArrayList<>();          // 표의 각 행에 해당하는 공지
+    private final JTextArea noticeDetail = new JTextArea(4, 40);
+    private final JLabel noticeSummary = new JLabel(" ");
+    private Map<LocalDate, Integer> noticeCounts = new HashMap<>();
+    private boolean updatingNoticeView;
     private final JLabel serverStatus = new JLabel("● 서버 중지됨");
     private final JLabel addressLabel = new JLabel(" ");
     private final JLabel clientLabel = new JLabel("접속자 0명");
@@ -93,12 +104,14 @@ public class AdminFrame extends JFrame {
         tabs.addTab("메뉴 · 재고", buildMenuTab());
         tabs.addTab("회원", buildMemberTab());
         tabs.addTab("매출 통계", buildStatsTab());
+        tabs.addTab("공지", buildNoticeTab());
         tabs.addTab("서버 로그", buildLogTab());
         add(tabs, BorderLayout.CENTER);
         refreshOrders();
         refreshMenu();
         refreshMembers();
         refreshStats();
+        refreshNoticeTab();
         appendLog("데이터베이스: " + store.getDbInfo());
         setSize(1000, 640);
         setLocationRelativeTo(null);
@@ -135,6 +148,170 @@ public class AdminFrame extends JFrame {
             return;
         }
         noticeField.setText("");
+        refreshNoticeTab();   // 공지 탭에 방금 올린 공지 반영
+    }
+
+    // ---------------------------------------------------------------- 공지 탭
+    // 최근 공지 20개를 보여 주고, 날짜를 고르면 그날 올린 공지를 모두 보여 준다. 행을 누르면 아래에 전체 내용.
+
+    private JComponent buildNoticeTab() {
+        DateTimeFormatter dayFmt = DateTimeFormatter.ofPattern("yyyy년 MM월 dd일 (E)", Locale.KOREAN);
+        noticeViewBox.setRenderer(new DefaultListCellRenderer() {
+            @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                                                                    boolean sel, boolean focus) {
+                super.getListCellRendererComponent(list, value, index, sel, focus);
+                if (value instanceof LocalDate) {
+                    LocalDate d = (LocalDate) value;
+                    setText(d.format(dayFmt) + "  - " + noticeCounts.getOrDefault(d, 0) + "건"
+                            + (d.equals(LocalDate.now()) ? " (오늘)" : ""));
+                }
+                return this;
+            }
+        });
+        noticeViewBox.addActionListener(e -> { if (!updatingNoticeView) showNotices(); });
+        JButton refresh = new JButton("새로고침");
+        JButton export = new JButton("공지 CSV 저장");
+        JButton reset = new JButton("공지 초기화");
+        reset.setForeground(new Color(170, 30, 30));
+        refresh.addActionListener(e -> refreshNoticeTab());
+        export.addActionListener(e -> exportNoticeCsv());
+        reset.addActionListener(e -> resetNotices());
+        JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
+        top.add(new JLabel("보기"));
+        top.add(noticeViewBox);
+        top.add(refresh);
+        top.add(export);
+        top.add(Box.createHorizontalStrut(24));
+        top.add(reset);
+        noticeSummary.setFont(noticeSummary.getFont().deriveFont(Font.BOLD));
+        noticeSummary.setBorder(BorderFactory.createEmptyBorder(0, 12, 6, 12));
+        JPanel north = new JPanel(new BorderLayout());
+        north.add(top, BorderLayout.NORTH);
+        north.add(noticeSummary, BorderLayout.SOUTH);
+
+        JTable table = new JTable(noticeModel);
+        table.setRowHeight(26);
+        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.getTableHeader().setReorderingAllowed(false);
+        int[] w = { 60, 150, 70, 640 };
+        for (int i = 0; i < w.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(w[i]);
+        table.getSelectionModel().addListSelectionListener(e -> {
+            int r = table.getSelectedRow();
+            if (r < 0 || r >= noticeRows.size()) { noticeDetail.setText(""); return; }
+            Notice n = noticeRows.get(table.convertRowIndexToModel(r));
+            noticeDetail.setText("[" + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREAN).format(new Date(n.time))
+                    + "]  공지 #" + n.no + "\n\n" + n.content);
+            noticeDetail.setCaretPosition(0);
+        });
+        noticeDetail.setEditable(false);
+        noticeDetail.setLineWrap(true);
+        noticeDetail.setWrapStyleWord(true);
+        noticeDetail.setText("표에서 공지를 누르면 전체 내용이 여기에 보입니다.");
+        JScrollPane detail = new JScrollPane(noticeDetail);
+        detail.setBorder(BorderFactory.createTitledBorder("선택한 공지"));
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, new JScrollPane(table), detail);
+        split.setResizeWeight(0.75);
+        split.setBorder(BorderFactory.createEmptyBorder(0, 8, 8, 8));
+
+        JPanel p = new JPanel(new BorderLayout());
+        p.add(north, BorderLayout.NORTH);
+        p.add(split, BorderLayout.CENTER);
+        return p;
+    }
+
+    /** 공지가 있는 날짜 목록을 다시 읽고, 보고 있던 항목(최근 20개 / 날짜)을 다시 보여 준다 */
+    private void refreshNoticeTab() {
+        Object keep = noticeViewBox.getSelectedItem();
+        noticeCounts = store.noticeDates();
+        updatingNoticeView = true;
+        noticeViewBox.removeAllItems();
+        noticeViewBox.addItem(NOTICE_RECENT_ITEM);
+        for (LocalDate d : noticeCounts.keySet()) noticeViewBox.addItem(d);
+        noticeViewBox.setSelectedItem(keep instanceof LocalDate && noticeCounts.containsKey(keep) ? keep : NOTICE_RECENT_ITEM);
+        updatingNoticeView = false;
+        showNotices();
+    }
+
+    private void showNotices() {
+        Object v = noticeViewBox.getSelectedItem();
+        List<Notice> list;
+        if (v instanceof LocalDate) {
+            LocalDate d = (LocalDate) v;
+            list = store.notices(d, d);
+            noticeSummary.setText(d.format(DateTimeFormatter.ofPattern("yyyy년 MM월 dd일 (E)", Locale.KOREAN))
+                    + " 공지 " + list.size() + "건 (올린 순서)");
+        } else {
+            list = store.recentNotices(NOTICE_RECENT);
+            noticeSummary.setText("최근 공지 " + list.size() + "건 (최신 순)   ·   공지를 올린 날: "
+                    + noticeCounts.size() + "일, 전체 " + noticeCounts.values().stream().mapToInt(Integer::intValue).sum() + "건");
+        }
+        noticeRows.clear();
+        noticeRows.addAll(list);
+        noticeModel.setRowCount(0);
+        SimpleDateFormat day = new SimpleDateFormat("yyyy-MM-dd (E)", Locale.KOREAN);
+        SimpleDateFormat time = new SimpleDateFormat("HH:mm");
+        for (Notice n : list) {
+            Date d = new Date(n.time);
+            noticeModel.addRow(new Object[] { n.no, day.format(d), time.format(d), n.content });
+        }
+        noticeDetail.setText(list.isEmpty() ? "등록된 공지가 없습니다." : "표에서 공지를 누르면 전체 내용이 여기에 보입니다.");
+    }
+
+    /**
+     * 공지 초기화 (매일 오픈 때): 저장된 공지를 모두 지우고 회원 화면 공지칸도 비운다.
+     * 지우기 전에 전체 공지를 CSV 로 보관할 수 있게 먼저 물어본다.
+     */
+    private void resetNotices() {
+        int total = noticeCounts.values().stream().mapToInt(Integer::intValue).sum();
+        if (total == 0) {
+            JOptionPane.showMessageDialog(this, "지울 공지가 없습니다.", "공지 초기화", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        Object[] options = { "CSV 저장 후 초기화", "저장 없이 초기화", "취소" };
+        int choice = JOptionPane.showOptionDialog(this,
+                "저장된 공지 " + total + "건을 모두 삭제합니다. 되돌릴 수 없습니다.\n"
+                        + "회원 화면의 공지칸도 비워지고, 공지 번호는 1번부터 다시 시작합니다.\n\n"
+                        + "지우기 전에 전체 공지를 CSV 로 보관할까요?",
+                "공지 초기화", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[0]);
+        if (choice == 0) {
+            JFileChooser fc = new JFileChooser();
+            fc.setSelectedFile(new File("공지_보관_" + LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")) + ".csv"));
+            if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;   // 저장을 취소하면 초기화도 안 함
+            try {
+                store.exportNoticesCsv(null, 0, fc.getSelectedFile().toPath());   // 전체 공지 보관
+            } catch (Exception e) {
+                JOptionPane.showMessageDialog(this, "CSV 저장에 실패해서 초기화하지 않았습니다.\n" + e.getMessage(),
+                        "오류", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+        } else if (choice != 1) {
+            return;   // 취소 또는 창 닫기
+        }
+        int n = store.clearNotices();
+        if (n < 0) {
+            JOptionPane.showMessageDialog(this, "공지를 지우지 못했습니다. (DB 오류)", "오류", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        server.noticesCleared();   // 접속 중인 회원 화면 공지칸 비우기
+        refreshNoticeTab();
+        JOptionPane.showMessageDialog(this, "공지 " + n + "건을 초기화했습니다."
+                + (choice == 0 ? "\n보관용 CSV 도 저장했습니다." : ""));
+    }
+
+    private void exportNoticeCsv() {
+        Object v = noticeViewBox.getSelectedItem();
+        LocalDate date = v instanceof LocalDate ? (LocalDate) v : null;
+        JFileChooser fc = new JFileChooser();
+        fc.setSelectedFile(new File(date == null ? "공지_최근" + NOTICE_RECENT + "개.csv"
+                : "공지_" + date.format(DateTimeFormatter.ofPattern("yyyyMMdd")) + ".csv"));
+        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        Path p = fc.getSelectedFile().toPath();
+        try {
+            store.exportNoticesCsv(date, NOTICE_RECENT, p);
+            JOptionPane.showMessageDialog(this, "저장했습니다.\n" + p);
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(this, "저장 실패: " + e.getMessage(), "오류", JOptionPane.ERROR_MESSAGE);
+        }
     }
     private void toggleServer() {
         if (server.isRunning()) {

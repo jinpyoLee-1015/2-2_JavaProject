@@ -23,6 +23,8 @@ public final class Protocol {
      * 지난 공지는 NOTICES 요청으로 받는다. → OK|번호|내용|시각 묶음 (최신 순)
      */
     public static final String PUSH_NOTICE = "NOTICE";
+    /** 관리자가 공지를 초기화했을 때 PUSH (회원 화면 공지칸을 비운다). 형식: PUSH|NOTICE_CLEAR */
+    public static final String PUSH_NOTICE_CLEAR = "NOTICE_CLEAR";
     /** 회원 화면 공지칸에 보여 줄 최근 공지 개수 */
     public static final int NOTICE_COUNT = 5;
 

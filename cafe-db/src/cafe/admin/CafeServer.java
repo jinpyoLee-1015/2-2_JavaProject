@@ -184,6 +184,11 @@ public class CafeServer {
         return null;
     }
 
+    /** 관리자가 공지를 초기화했음을 로그인한 회원에게 알린다 (회원 화면 공지칸이 비워진다) */
+    public void noticesCleared() {
+        if (running) broadcast(Protocol.pack("PUSH", Protocol.PUSH_NOTICE_CLEAR));
+    }
+
     /**
      * 특정 회원 1명에게만 관리자 메시지를 보낸다. (PUSH|MESSAGE|내용)
      * 중복 로그인 방지 덕분에 같은 학번은 한 곳에만 접속해 있으므로 정확히 한 명에게 간다.

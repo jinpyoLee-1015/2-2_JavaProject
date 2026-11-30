@@ -491,6 +491,10 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
                 refreshNotices();
                 setNoticeHighlight(true);
             }
+            if (f.length >= 2 && f[1].equals(Protocol.PUSH_NOTICE_CLEAR)) {   // 관리자가 공지를 초기화함
+                setNoticeHighlight(false);
+                refreshNotices();
+            }
             if (f.length >= 5 && f[1].equals("ORDER")) {
                 refreshOrders();
                 refreshQueue();
