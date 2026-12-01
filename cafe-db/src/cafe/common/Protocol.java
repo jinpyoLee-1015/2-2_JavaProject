@@ -16,6 +16,8 @@ public final class Protocol {
     public static final int MAX_QTY = 10;
     /** 서버에 동시에 로그인할 수 있는 최대 회원 수 (넘으면 로그인 거절) */
     public static final int MAX_CLIENTS = 50;
+    /** 이 시간(분) 동안 회원이 직접 한 요청이 없으면 서버가 접속을 끊는다 (장시간 미사용 자동 로그아웃) */
+    public static final int IDLE_TIMEOUT_MINUTES = 30;
 
     /**
      * 관리자 공지 PUSH (서버 → 로그인한 모든 회원)

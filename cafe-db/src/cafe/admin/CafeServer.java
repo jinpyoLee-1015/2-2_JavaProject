@@ -13,6 +13,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -29,6 +32,16 @@ public class CafeServer {
     private ServerSocket server;
     private volatile boolean running;
     private volatile int maxClients = Protocol.MAX_CLIENTS;   // 동시 로그인 최대 인원
+
+    // ---------------------------------------------------------------- 장시간 미사용 자동 로그아웃
+    private volatile long idleTimeoutMs = Protocol.IDLE_TIMEOUT_MINUTES * 60_000L;
+    private ScheduledExecutorService idleChecker;
+    /**
+     * PUSH 를 받으면 회원 화면이 자동으로 보내는 새로고침 요청.
+     * 이 요청들은 회원이 직접 한 행동이 아니므로 "활동"으로 세지 않는다.
+     * (세면 주문이 바뀔 때마다 모든 회원이 활동 중으로 보여 자동 로그아웃이 되지 않는다)
+     */
+    private static final Set<String> AUTO_REFRESH = Set.of("PING", "MENU", "MYORDERS", "QUEUE", "NOTICES");
 
     // ---------------------------------------------------------------- 접속 통계 (하루 기준)
     private LocalDate statsDate = LocalDate.now();
@@ -68,6 +81,30 @@ public class CafeServer {
     public int getMaxClients() { return maxClients; }
     public void setMaxClients(int max) { this.maxClients = Math.max(1, max); }
 
+    /** 자동 로그아웃 기준 시간 (기본값 Protocol.IDLE_TIMEOUT_MINUTES 분). 서버 시작 전에 바꿔야 점검 주기에도 반영된다. */
+    public long getIdleTimeoutMillis() { return idleTimeoutMs; }
+    public void setIdleTimeoutMillis(long ms) { this.idleTimeoutMs = Math.max(1000, ms); }
+
+    /** 오래 요청이 없는 접속을 찾아 끊는다 (idleChecker 가 주기적으로 호출) */
+    private void closeIdleClients() {
+        long now = System.currentTimeMillis();
+        for (ClientHandler h : clients) {
+            if (now - h.lastActive < idleTimeoutMs) continue;
+            Member u = h.user;
+            if (u != null) {
+                log.accept("[자동 로그아웃] " + u.name + " (" + u.id + ") - " + idleText() + " 동안 요청 없음");
+            } else {
+                log.accept("[자동 정리] 로그인하지 않은 접속 " + h.socket.getRemoteSocketAddress() + " - " + idleText() + " 동안 요청 없음");
+            }
+            h.close();   // 연결이 끊기면 회원 화면은 기존 "서버와 연결이 끊어졌습니다" 안내를 띄운다
+        }
+    }
+
+    private String idleText() {
+        long sec = idleTimeoutMs / 1000;
+        return sec >= 60 && sec % 60 == 0 ? (sec / 60) + "분" : sec + "초";
+    }
+
     public synchronized void start(int port) throws IOException {
         if (running) return;
         ServerSocket ss = new ServerSocket();
@@ -79,12 +116,21 @@ public class CafeServer {
         Thread t = new Thread(this::acceptLoop, "cafe-accept");
         t.setDaemon(true);
         t.start();
+        // 미사용 접속 점검: 기본 1분마다 (기준 시간이 짧으면 그 절반마다)
+        long period = Math.max(1000, Math.min(60_000, idleTimeoutMs / 2));
+        idleChecker = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread th = new Thread(r, "cafe-idle-check");
+            th.setDaemon(true);
+            return th;
+        });
+        idleChecker.scheduleAtFixedRate(this::closeIdleClients, period, period, TimeUnit.MILLISECONDS);
         log.accept("서버 시작 (포트 " + port + ")");
     }
 
     public synchronized void stop() {
         if (!running) return;
         running = false;
+        if (idleChecker != null) { idleChecker.shutdownNow(); idleChecker = null; }
         store.removeListener(pushListener);
         try { server.close(); } catch (IOException ignored) {}
         for (ClientHandler h : clients) h.close();
@@ -218,6 +264,7 @@ public class CafeServer {
         private final BufferedReader in;
         private final BufferedWriter out;
         volatile Member user;
+        volatile long lastActive = System.currentTimeMillis();   // 회원이 마지막으로 직접 요청한 시각
 
         ClientHandler(Socket socket) throws IOException {
             super("cafe-client-" + socket.getRemoteSocketAddress());
@@ -247,6 +294,7 @@ public class CafeServer {
                 String line;
                 while ((line = in.readLine()) != null) {
                     String[] f = Protocol.unpack(line);
+                    if (f.length > 0 && !AUTO_REFRESH.contains(f[0])) lastActive = System.currentTimeMillis();
                     try {
                         switch (f[0]) {
                             case "SIGNUP": case "LOGIN": case "LOGOUT": case "WITHDRAW": case "ORDER": case "CANCEL":
