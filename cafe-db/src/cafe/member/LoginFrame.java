@@ -59,10 +59,27 @@ public class LoginFrame extends JFrame {
         status.setHorizontalAlignment(SwingConstants.CENTER);
         status.setForeground(Color.GRAY);
 
+        // 오른쪽 아래 구석: 비밀번호 분실 안내 (링크처럼 작게)
+        JButton lostPw = new JButton("비밀번호를 잊으셨나요?");
+        lostPw.setBorderPainted(false);
+        lostPw.setContentAreaFilled(false);
+        lostPw.setFocusPainted(false);
+        lostPw.setMargin(new Insets(0, 0, 0, 0));
+        lostPw.setForeground(new Color(40, 90, 170));
+        lostPw.setFont(lostPw.getFont().deriveFont(lostPw.getFont().getSize2D() - 1f));
+        lostPw.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        lostPw.addActionListener(e -> showLostPasswordGuide());
+        JPanel corner = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        corner.add(lostPw);
+
+        JPanel bottom = new JPanel(new BorderLayout());
+        bottom.add(status, BorderLayout.NORTH);
+        bottom.add(corner, BorderLayout.SOUTH);
+
         JPanel south = new JPanel(new BorderLayout());
         south.add(buttons, BorderLayout.CENTER);
-        south.add(status, BorderLayout.SOUTH);
-        south.setBorder(BorderFactory.createEmptyBorder(0, 0, 10, 0));
+        south.add(bottom, BorderLayout.SOUTH);
+        south.setBorder(BorderFactory.createEmptyBorder(0, 0, 6, 0));
 
         add(title, BorderLayout.NORTH);
         add(form, BorderLayout.CENTER);
@@ -78,6 +95,16 @@ public class LoginFrame extends JFrame {
         pack();
         setMinimumSize(getSize());
         setLocationRelativeTo(null);
+    }
+
+    /** 비밀번호 분실 안내: 매장에서 학생증으로 본인 확인 → 관리자가 탈퇴 처리 → 같은 학번으로 재가입 */
+    private void showLostPasswordGuide() {
+        JOptionPane.showMessageDialog(this,
+                "학생증을 지참하고 매장에 방문해 주세요.\n"
+                        + "관리자가 본인 확인 후 계정을 탈퇴 처리해 드리면,\n"
+                        + "같은 학번으로 다시 가입하실 수 있습니다.\n\n"
+                        + "※ 다시 가입해도 이전 주문 내역은 그대로 유지됩니다.",
+                "비밀번호 분실 안내", JOptionPane.INFORMATION_MESSAGE);
     }
 
     private void addRow(JPanel p, GridBagConstraints g, int row, String label, JComponent c) {
@@ -161,7 +188,7 @@ public class LoginFrame extends JFrame {
         JPasswordField pw = new JPasswordField(14);
         JPasswordField pw2 = new JPasswordField(14);
         JPanel p = new JPanel(new GridLayout(0, 2, 6, 6));
-        p.add(new JLabel("학번")); p.add(id);
+        p.add(new JLabel("학번 (숫자 " + Protocol.STUDENT_ID_LENGTH + "자리)")); p.add(id);
         p.add(new JLabel("이름")); p.add(name);
         p.add(new JLabel("이메일")); p.add(email);
         p.add(new JLabel("비밀번호 (4자 이상)")); p.add(pw);
@@ -177,6 +204,10 @@ public class LoginFrame extends JFrame {
 
         if (JOptionPane.showConfirmDialog(this, p, "회원가입", JOptionPane.OK_CANCEL_OPTION,
                 JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
+        if (!Protocol.isValidStudentId(id.getText().trim())) {   // 서버에 보내기 전에 바로 알려 준다 (서버도 한 번 더 확인)
+            JOptionPane.showMessageDialog(this, Protocol.STUDENT_ID_ERROR, "가입 실패", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
         String a = new String(pw.getPassword());
         if (!a.equals(new String(pw2.getPassword()))) {
             JOptionPane.showMessageDialog(this, "비밀번호 확인이 일치하지 않습니다.");

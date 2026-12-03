@@ -15,6 +15,7 @@ import java.util.List;
  *  4) members.pw_hash 를 VARCHAR(64) → VARCHAR(255) 로 넓힘 (salt + PBKDF2 형식은 64자보다 길다)
  *  5) 관리자 공지를 저장하는 notices 테이블 만들기
  *  6) 재고 변동을 기록하는 stock_log 테이블 만들기
+ *  7) order_items 에 요청사항(request) 열 추가 (예: 연하게, 시럽 추가)
  * 이미 적용된 단계는 건너뛰므로 몇 번을 실행해도 안전하다.
  * 한 단계가 실패해도 프로그램은 계속 실행되고, 결과는 messages() 로 확인할 수 있다.
  */
@@ -43,6 +44,16 @@ final class SchemaMigration {
         widenPwHash(c);
         createNotices(c);
         createStockLog(c);
+        addRequestColumn(c);
+    }
+
+    // ---------------------------------------------------------------- 7) 주문 요청사항 열
+
+    private void addRequestColumn(Connection c) throws SQLException {
+        if (columnType(c, "order_items", "request") != null) return;
+        exec(c, "ALTER TABLE order_items ADD COLUMN request VARCHAR(100) NOT NULL DEFAULT ''"
+                + " COMMENT '요청사항 (예: 연하게, 시럽 추가)' AFTER unit_price");
+        messages.add("order_items 에 요청사항(request) 열 추가");
     }
 
     // ---------------------------------------------------------------- 6) 재고 변동 기록 테이블

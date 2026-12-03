@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS order_items (
     shots      INT         NOT NULL DEFAULT 0,
     qty        INT         NOT NULL,
     unit_price INT         NOT NULL COMMENT '주문 당시 단가(옵션 포함)',
+    request    VARCHAR(100) NOT NULL DEFAULT '' COMMENT '요청사항 (예: 연하게, 시럽 추가)',
     PRIMARY KEY (id),
     KEY idx_items_menu (menu_id),
     CONSTRAINT chk_items_qty        CHECK (qty >= 1),

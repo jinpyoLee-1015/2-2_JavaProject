@@ -60,6 +60,7 @@ public class SetupDB {
                     + " shots INT NOT NULL DEFAULT 0,"
                     + " qty INT NOT NULL,"
                     + " unit_price INT NOT NULL,"
+                    + " request VARCHAR(100) NOT NULL DEFAULT '',"
                     + " PRIMARY KEY (id),"
                     + " KEY idx_items_menu (menu_id),"
                     + " CONSTRAINT chk_items_qty CHECK (qty >= 1),"

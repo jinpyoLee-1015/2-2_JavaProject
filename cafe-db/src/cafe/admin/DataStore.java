@@ -31,7 +31,7 @@ public class DataStore {
     }
 
     /** 재고가 이 수 이하이면 '재고 부족'으로 본다 (관리자 경고 기준) */
-    public static final int LOW_STOCK = 5;
+    public static final int LOW_STOCK = Protocol.LOW_STOCK;
 
     public static class OrderException extends Exception {
         public OrderException(String msg) { super(msg); }
@@ -44,7 +44,7 @@ public class DataStore {
 
     private static final String ORDER_SELECT =
             "SELECT o.order_no, o.daily_no, o.member_id, o.member_name, o.status, o.order_time, "
-                    + "i.menu_id, i.menu_name, i.opt_size, i.shots, i.qty, i.unit_price "
+                    + "i.menu_id, i.menu_name, i.opt_size, i.shots, i.qty, i.unit_price, i.request "
                     + "FROM orders o LEFT JOIN order_items i ON i.order_no = o.order_no ";
 
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -126,7 +126,7 @@ public class DataStore {
         id = Protocol.clean(id);
         name = Protocol.clean(name);
         email = Protocol.clean(email);
-        if (!id.matches("[0-9A-Za-z]{4,15}")) return "학번은 영문/숫자 4~15자로 입력해 주세요.";
+        if (!Protocol.isValidStudentId(id)) return Protocol.STUDENT_ID_ERROR;   // 숫자 10자리만 가입 가능
         if (name.isEmpty() || name.length() > 20) return "이름을 20자 이내로 입력해 주세요.";
         if (!email.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) return "이메일 형식이 올바르지 않습니다.";
         if (pw == null || pw.length() < 4) return "비밀번호는 4자 이상이어야 합니다.";
@@ -568,7 +568,7 @@ public class DataStore {
                     int menuId = rs.getInt("menu_id");
                     if (!rs.wasNull()) {
                         o.items.add(new OrderItem(menuId, rs.getString("menu_name"), rs.getString("opt_size"),
-                                rs.getInt("shots"), rs.getInt("qty"), rs.getInt("unit_price")));
+                                rs.getInt("shots"), rs.getInt("qty"), rs.getInt("unit_price"), rs.getString("request")));
                     }
                 }
             }
@@ -607,7 +607,7 @@ public class DataStore {
                         need.merge(mi.id, it.qty, Integer::sum);
                         // 가격은 항상 서버가 다시 계산한다
                         clean.add(new OrderItem(mi.id, mi.name, size, it.shots, it.qty,
-                                OrderItem.calcUnitPrice(mi.price, size, it.shots)));
+                                OrderItem.calcUnitPrice(mi.price, size, it.shots), it.request));   // 요청사항은 길이만 정리해서 그대로
                     }
                     for (Map.Entry<Integer, Integer> e : need.entrySet()) {
                         MenuItem mi = rows.get(e.getKey());
@@ -641,8 +641,8 @@ public class DataStore {
                         }
                     }
                     try (PreparedStatement ps = c.prepareStatement(
-                            "INSERT INTO order_items (order_no, menu_id, menu_name, opt_size, shots, qty, unit_price) "
-                                    + "VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                            "INSERT INTO order_items (order_no, menu_id, menu_name, opt_size, shots, qty, unit_price, request) "
+                                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
                         for (OrderItem it : clean) {
                             ps.setInt(1, no);
                             ps.setInt(2, it.menuId);
@@ -651,6 +651,7 @@ public class DataStore {
                             ps.setInt(5, it.shots);
                             ps.setInt(6, it.qty);
                             ps.setInt(7, it.unitPrice);
+                            ps.setString(8, it.request);
                             ps.addBatch();
                         }
                         ps.executeBatch();

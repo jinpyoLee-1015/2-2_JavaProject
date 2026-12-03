@@ -49,6 +49,9 @@ public class AdminFrame extends JFrame {
     private final JLabel orderCount = new JLabel(" ");
     // 표의 각 행에 해당하는 주문 고유번호 (표에는 당일 대기번호를 보여 주고, 상태 변경·취소는 이 번호로 한다)
     private final List<Integer> orderRowNos = new ArrayList<>();
+    // 표의 각 행의 요청사항 모음 (없으면 빈 문자열). 요청사항이 있는 주문은 살구색으로 강조한다
+    private final List<String> orderRowRequests = new ArrayList<>();
+    private static final Color REQUEST_BG = new Color(255, 234, 210);   // 살구색 (접수 대기의 노란색과 구분)
     private final JCheckBox showFinished = new JCheckBox("수령 완료/취소 주문도 표시");
     private final JCheckBox orderSoundEnabled = new JCheckBox("새 주문 알림음", true);
     private final Set<Integer> knownOrderNumbers = new HashSet<>();
@@ -383,6 +386,21 @@ public class AdminFrame extends JFrame {
         int[] w = { 70, 140, 380, 80, 90, 110 };
         for (int i = 0; i < w.length; i++) orderTable.getColumnModel().getColumn(i).setPreferredWidth(w[i]);
         orderTable.getColumnModel().getColumn(4).setCellRenderer(new StatusRenderer());
+        // 요청사항이 있는 주문은 상태 칸을 뺀 나머지 칸을 살구색으로, 마우스를 올리면 요청사항을 보여 준다
+        orderTable.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
+                super.getTableCellRendererComponent(t, v, sel, foc, r, c);
+                int m = t.convertRowIndexToModel(r);
+                String req = m < orderRowRequests.size() ? orderRowRequests.get(m) : "";
+                if (!sel) {
+                    setBackground(req.isEmpty() ? t.getBackground() : REQUEST_BG);
+                    setForeground(t.getForeground());
+                }
+                setToolTipText(req.isEmpty() ? null : "요청사항 - " + req);
+                setHorizontalAlignment(c == 3 ? RIGHT : LEFT);
+                return this;
+            }
+        });
         JButton start = new JButton("제조 시작");
         JButton ready = new JButton("제조 완료 (수령 가능 알림)");
         JButton done = new JButton("수령 완료");
@@ -443,6 +461,12 @@ public class AdminFrame extends JFrame {
         searchPanel.add(search);
         searchPanel.add(orderStatusBox);
         searchPanel.add(reset);
+        JLabel legend = new JLabel("  요청사항 있는 주문  ");   // 색 안내
+        legend.setOpaque(true);
+        legend.setBackground(REQUEST_BG);
+        legend.setBorder(BorderFactory.createLineBorder(new Color(230, 200, 170)));
+        searchPanel.add(Box.createHorizontalStrut(12));
+        searchPanel.add(legend);
         JPanel north = new JPanel(new BorderLayout());
         north.add(buttons, BorderLayout.NORTH);
         north.add(searchPanel, BorderLayout.SOUTH);
@@ -563,9 +587,13 @@ public class AdminFrame extends JFrame {
         if (sel >= 0) keepNo = orderRowNos.get(orderTable.convertRowIndexToModel(sel));
         orderModel.setRowCount(0);
         orderRowNos.clear();
+        orderRowRequests.clear();
         for (Order o : store.ordersSnapshot()) {
             if (!showFinished.isSelected() && o.status.isFinished()) continue;
             orderRowNos.add(o.no);
+            List<String> reqs = new ArrayList<>();
+            for (OrderItem it : o.items) if (!it.request.isEmpty()) reqs.add(it.name + ": " + it.request);
+            orderRowRequests.add(String.join(" / ", reqs));
             orderModel.addRow(new Object[] { o.displayNo(), o.memberName + " (" + o.memberId + ")", o.summary(),
                     UiUtil.won(o.total()), o.status.label, timeFmt.format(new Date(o.time)) });
         }

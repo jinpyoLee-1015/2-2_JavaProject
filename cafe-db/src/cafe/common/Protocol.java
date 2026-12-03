@@ -82,6 +82,21 @@ public final class Protocol {
     }
 
     /** 사용자 입력 정리: 제어문자 제거 + 앞뒤 공백 제거 */
+    /** 학번 자릿수 (숫자만). 학번은 계산하지 않는 '번호'라서 정수가 아니라 문자열로 저장한다. */
+    public static final int STUDENT_ID_LENGTH = 10;
+    public static final String STUDENT_ID_ERROR = "학번이 올바르지 않습니다. (숫자 " + STUDENT_ID_LENGTH + "자리)";
+
+    /** 학번 형식 확인: 숫자만, 정확히 STUDENT_ID_LENGTH 자리 */
+    public static boolean isValidStudentId(String id) {
+        return id != null && id.matches("[0-9]{" + STUDENT_ID_LENGTH + "}");
+    }
+
+    /** 재고가 이 수 이하이면 '재고 부족' (관리자 경고, 회원 화면 남은 수량 빨간색) */
+    public static final int LOW_STOCK = 5;
+
+    /** 주문 요청사항 최대 길이 (예: 연하게, 시럽 추가) */
+    public static final int MAX_REQUEST = 50;
+
     public static String clean(String s) {
         if (s == null) return "";
         return s.replaceAll("[\\p{Cntrl}]", " ").trim();

@@ -16,6 +16,8 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
 
 /** 회원 주문 화면: 메뉴 조회 · 옵션 선택 · 장바구니 · 주문 · 대기번호/진행 상태 확인 */
 public class MainFrame extends JFrame implements ServerConnection.PushListener {
@@ -48,6 +50,11 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
     private final JSpinner qtySpin = new JSpinner(new SpinnerNumberModel(1, 1, Protocol.MAX_QTY, 1));
     private final JLabel priceLabel = new JLabel(" ");
     private final JButton addBtn = new JButton("장바구니 담기");
+    private final JLabel stockLabel = new JLabel(" ");                // 남은 수량 (담기 영역, 폭 고정)
+    private final JTextField requestField = new JTextField(20);       // 요청사항 (예: 연하게, 시럽 추가)
+    private boolean updatingControls;                                  // 수량 상한을 바꾸는 동안 이벤트 무시
+    // 내가 직접 취소 요청한 주문 (서버 알림이 와도 '매장에서 취소' 안내 창을 띄우지 않는다)
+    private final Set<Integer> selfCanceled = new HashSet<>();
     // 공지칸 (메뉴 주문 탭 오른쪽 아래): 최근 공지를 최신 순으로 보여 준다
     private final JTextArea noticeArea = new JTextArea(4, 26);
     private final javax.swing.border.TitledBorder noticeBorder = BorderFactory.createTitledBorder("카페 공지");
@@ -85,7 +92,8 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         conn.setListener(this);
         refreshAll();
 
-        setSize(1000, 600);
+        setSize(1000, 640);
+        setMinimumSize(new Dimension(900, 600));   // 이보다 작게 줄이면 옵션·담기 영역이 잘릴 수 있어 막는다
         setLocationRelativeTo(null);
     }
 
@@ -164,15 +172,8 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
             }
         });
 
-        JPanel opt = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 8));
-        opt.add(new JLabel("사이즈"));
-        opt.add(sizeBox);
-        opt.add(new JLabel("샷 추가 (+" + Protocol.SHOT_PRICE + "원)"));
-        opt.add(shotSpin);
-        opt.add(new JLabel("수량"));
-        opt.add(qtySpin);
-        opt.add(priceLabel);
-        opt.add(addBtn);
+        JComponent opt = buildOptionPanel();
+        JComponent action = buildActionPanel();
 
         JPanel search = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 6));
         JButton clearSearch = new JButton("지우기");
@@ -189,20 +190,79 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         hint.setForeground(Color.GRAY);
         search.add(hint);
 
-        // 아래쪽: 왼쪽은 옵션·장바구니 담기, 오른쪽 빈 공간은 공지칸
-        JPanel optWrap = new JPanel(new GridBagLayout());   // 옵션 줄을 공지칸 높이의 가운데에 맞춘다
+        // 아래쪽: [옵션 2줄] [담기 영역: 남은 수량·합계·버튼, 폭 고정] [공지칸: 남는 폭 사용]
+        // 창이 좁아지면 공지칸만 줄어들고, 옵션과 담기 영역은 항상 그대로 보인다
+        JPanel south = new JPanel(new GridBagLayout());
         GridBagConstraints gc = new GridBagConstraints();
+        gc.gridy = 0;
+        gc.fill = GridBagConstraints.VERTICAL;
         gc.anchor = GridBagConstraints.WEST;
-        gc.weightx = 1;
-        optWrap.add(opt, gc);
-        JPanel south = new JPanel(new BorderLayout());
-        south.add(optWrap, BorderLayout.CENTER);
-        south.add(buildNoticeBox(), BorderLayout.EAST);
+        gc.gridx = 0; gc.weightx = 0;
+        south.add(opt, gc);
+        gc.gridx = 1;
+        south.add(action, gc);
+        gc.gridx = 2; gc.weightx = 1; gc.fill = GridBagConstraints.BOTH;
+        south.add(buildNoticeBox(), gc);
 
         JPanel p = new JPanel(new BorderLayout());
         p.add(search, BorderLayout.NORTH);
         p.add(new JScrollPane(menuTable), BorderLayout.CENTER);
         p.add(south, BorderLayout.SOUTH);
+        return p;
+    }
+
+    /** 옵션 2줄: 1줄 = 사이즈·샷·수량, 2줄 = 요청사항 (자유 입력, 가격 변동 없음) */
+    private JComponent buildOptionPanel() {
+        JPanel p = new JPanel(new GridBagLayout());
+        p.setBorder(BorderFactory.createEmptyBorder(4, 6, 4, 4));
+        GridBagConstraints g = new GridBagConstraints();
+        g.insets = new Insets(3, 4, 3, 4);
+        g.anchor = GridBagConstraints.WEST;
+        g.gridy = 0;
+        Component[] row = { new JLabel("사이즈"), sizeBox, new JLabel("샷 추가 (+" + Protocol.SHOT_PRICE + "원)"), shotSpin,
+                new JLabel("수량"), qtySpin };
+        for (int i = 0; i < row.length; i++) { g.gridx = i; p.add(row[i], g); }
+        // 요청사항
+        requestField.setToolTipText("예: 연하게, 진하게, 얼음 적게, 시럽 추가 (최대 " + Protocol.MAX_REQUEST + "자)");
+        requestField.setMinimumSize(requestField.getPreferredSize());   // 창이 좁아도 입력칸이 찌그러지지 않게
+        ((javax.swing.text.AbstractDocument) requestField.getDocument()).setDocumentFilter(new javax.swing.text.DocumentFilter() {
+            @Override public void insertString(FilterBypass fb, int off, String s, javax.swing.text.AttributeSet a)
+                    throws javax.swing.text.BadLocationException { replace(fb, off, 0, s, a); }
+            @Override public void replace(FilterBypass fb, int off, int len, String s, javax.swing.text.AttributeSet a)
+                    throws javax.swing.text.BadLocationException {
+                String add = s == null ? "" : s.replace('|', '/');
+                int room = Protocol.MAX_REQUEST - (fb.getDocument().getLength() - len);
+                if (room <= 0) return;
+                super.replace(fb, off, len, add.length() > room ? add.substring(0, room) : add, a);
+            }
+        });
+        g.gridy = 1; g.gridx = 0;
+        p.add(new JLabel("요청사항"), g);
+        g.gridx = 1; g.gridwidth = 5; g.fill = GridBagConstraints.HORIZONTAL;
+        p.add(requestField, g);
+        JLabel hint = new JLabel("예) 연하게 · 진하게 · 얼음 적게 · 시럽 추가 (가격 변동 없음)");
+        hint.setForeground(Color.GRAY);
+        hint.setFont(hint.getFont().deriveFont(hint.getFont().getSize2D() - 1f));
+        g.gridy = 2; g.gridx = 1; g.fill = GridBagConstraints.NONE;
+        p.add(hint, g);
+        return p;
+    }
+
+    /** 담기 영역 (폭 고정): 남은 수량 / 합계 / 장바구니 담기. 창 크기와 상관없이 항상 보인다 */
+    private JComponent buildActionPanel() {
+        JPanel p = new JPanel(new GridLayout(3, 1, 0, 4));
+        p.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 1, 0, 1, new Color(225, 225, 225)),
+                BorderFactory.createEmptyBorder(6, 12, 6, 12)));
+        stockLabel.setFont(stockLabel.getFont().deriveFont(Font.BOLD));
+        priceLabel.setFont(priceLabel.getFont().deriveFont(Font.BOLD));
+        addBtn.setFont(addBtn.getFont().deriveFont(Font.BOLD));
+        p.add(stockLabel);
+        p.add(priceLabel);
+        p.add(addBtn);
+        Dimension d = new Dimension(230, 104);
+        p.setPreferredSize(d);
+        p.setMinimumSize(d);
         return p;
     }
 
@@ -217,7 +277,8 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         noticeHighlight.setRepeats(false);
         JScrollPane sp = new JScrollPane(noticeArea);
         sp.setBorder(BorderFactory.createEmptyBorder());
-        sp.setPreferredSize(new Dimension(330, 92));
+        sp.setPreferredSize(new Dimension(320, 92));
+        sp.setMinimumSize(new Dimension(160, 60));   // 창이 좁으면 공지칸이 먼저 줄어든다
         noticeBox.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createEmptyBorder(2, 4, 6, 8), noticeBorder));
         noticeBox.add(sp, BorderLayout.CENTER);
         return noticeBox;
@@ -316,20 +377,54 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         return sizeBox.getSelectedIndex() == 1 ? Protocol.SIZE_LARGE : Protocol.SIZE_BASIC;
     }
 
+    /** 장바구니에 이미 담은 이 메뉴의 수량 (옵션이 달라도 같은 메뉴면 합친다) */
+    private int inCartQty(int menuId) {
+        int sum = 0;
+        for (OrderItem it : cart) if (it.menuId == menuId) sum += it.qty;
+        return sum;
+    }
+
+    /** 더 담을 수 있는 수량 = 남은 재고 - 장바구니에 담은 수량 */
+    private int availableQty(MenuItem m) {
+        return m.isSoldOut() ? 0 : Math.max(0, m.stock - inCartQty(m.id));
+    }
+
     private void updateMenuControls() {
+        if (updatingControls) return;
         MenuItem m = selectedMenu();
         if (m == null) {
-            priceLabel.setText("메뉴를 선택하세요");
+            stockLabel.setText("메뉴를 선택하세요");
+            stockLabel.setForeground(Color.DARK_GRAY);
+            priceLabel.setText(" ");
             addBtn.setEnabled(false);
             return;
         }
+        int inCart = inCartQty(m.id);
+        int available = availableQty(m);
+        // 수량은 '더 담을 수 있는 수량'까지만 올릴 수 있게 한다 (1회 최대 수량도 넘지 않게)
+        int max = Math.max(1, Math.min(Protocol.MAX_QTY, available));
+        updatingControls = true;
+        SpinnerNumberModel qm = (SpinnerNumberModel) qtySpin.getModel();
+        qm.setMaximum(max);
+        if ((Integer) qm.getValue() > max) qm.setValue(max);
+        updatingControls = false;
+
         int unit = OrderItem.calcUnitPrice(m.price, currentSize(), (Integer) shotSpin.getValue());
         int qty = (Integer) qtySpin.getValue();
         if (m.isSoldOut()) {
+            stockLabel.setText("품절");
+            stockLabel.setForeground(new Color(190, 30, 30));
             priceLabel.setText("품절된 메뉴입니다");
             addBtn.setEnabled(false);
+        } else if (available <= 0) {
+            stockLabel.setText("남은 수량 " + m.stock + "개 (모두 담음)");
+            stockLabel.setForeground(new Color(190, 30, 30));
+            priceLabel.setText("더 담을 수 없어요");
+            addBtn.setEnabled(false);
         } else {
-            priceLabel.setText("합계 " + UiUtil.won(unit * qty));
+            stockLabel.setText("남은 수량 " + m.stock + "개" + (inCart > 0 ? " · 담음 " + inCart : ""));
+            stockLabel.setForeground(m.stock <= Protocol.LOW_STOCK ? new Color(190, 30, 30) : new Color(30, 110, 50));
+            priceLabel.setText("합계 " + UiUtil.won(unit * qty) + (qty >= available ? " (최대)" : ""));
             addBtn.setEnabled(true);
         }
     }
@@ -340,14 +435,24 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         String size = currentSize();
         int shots = (Integer) shotSpin.getValue();
         int qty = (Integer) qtySpin.getValue();
-        OrderItem item = new OrderItem(m.id, m.name, size, shots, qty, OrderItem.calcUnitPrice(m.price, size, shots));
+        int available = availableQty(m);
+        if (qty > available) {   // 재고보다 많이 담지 못하게 (서버도 주문할 때 한 번 더 확인)
+            JOptionPane.showMessageDialog(this, available <= 0
+                    ? "'" + m.name + "'은(는) 남은 재고를 모두 장바구니에 담았습니다."
+                    : "재고가 부족합니다. '" + m.name + "'은(는) " + available + "개까지 더 담을 수 있습니다.",
+                    "장바구니", JOptionPane.WARNING_MESSAGE);
+            updateMenuControls();
+            return;
+        }
+        OrderItem item = new OrderItem(m.id, m.name, size, shots, qty, OrderItem.calcUnitPrice(m.price, size, shots),
+                requestField.getText());
 
         for (int i = 0; i < cart.size(); i++) {
             OrderItem o = cart.get(i);
-            if (o.sameAs(item)) {
-                int merged = Math.min(Protocol.MAX_QTY, o.qty + qty);
-                cart.set(i, new OrderItem(o.menuId, o.name, o.size, o.shots, merged, item.unitPrice));
+            if (o.sameAs(item)) {   // 메뉴·옵션·요청사항이 모두 같으면 수량만 합친다
+                cart.set(i, o.withQty(Math.min(Protocol.MAX_QTY, o.qty + qty)));
                 refreshCart();
+                requestField.setText("");
                 tabs.setSelectedIndex(1);
                 return;
             }
@@ -356,6 +461,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         refreshCart();
         qtySpin.setValue(1);
         shotSpin.setValue(0);
+        requestField.setText("");
         JOptionPane.showMessageDialog(this, "'" + m.name + "'을(를) 장바구니에 담았습니다.", "장바구니", JOptionPane.INFORMATION_MESSAGE);
     }
 
@@ -368,6 +474,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         }
         totalLabel.setText("합계 " + UiUtil.won(total));
         tabs.setTitleAt(1, cart.isEmpty() ? "장바구니" : "장바구니 (" + cart.size() + ")");
+        updateMenuControls();   // 장바구니가 바뀌면 '더 담을 수 있는 수량'도 바뀐다
     }
 
     private void placeOrder() {
@@ -488,10 +595,17 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         Object shownNo = orderModel.getValueAt(modelRow, 0);   // 화면에 보이는 당일 대기번호
         if (JOptionPane.showConfirmDialog(this, "대기번호 " + shownNo + "번 주문을 취소할까요?", "주문 취소",
                 JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        selfCanceled.add(no);
         UiUtil.async(() -> conn.request("CANCEL", String.valueOf(no)), r -> {
-            if (!r[0].equals("OK")) JOptionPane.showMessageDialog(this, r[1], "취소 불가", JOptionPane.WARNING_MESSAGE);
+            if (r[0].equals("OK")) {
+                JOptionPane.showMessageDialog(this, "대기번호 " + shownNo + "번 주문을 취소했습니다.", "주문 취소",
+                        JOptionPane.INFORMATION_MESSAGE);
+            } else {
+                selfCanceled.remove(no);
+                JOptionPane.showMessageDialog(this, r[1], "취소 불가", JOptionPane.WARNING_MESSAGE);
+            }
             refreshAll();
-        }, this::onError);
+        }, e -> { selfCanceled.remove(no); onError(e); });
     }
 
     // ---------------------------------------------------------------- 서버 알림 (PUSH)
@@ -511,7 +625,13 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
             if (f.length >= 5 && f[1].equals("ORDER")) {
                 refreshOrders();
                 refreshQueue();
-                if (f[4].equals(myId)) notifyMyOrder(f.length >= 6 ? f[5] : f[2], Status.fromName(f[3]));
+                if (f[4].equals(myId)) {
+                    Status st = Status.fromName(f[3]);
+                    int no = Integer.parseInt(f[2]);
+                    // 내가 직접 취소한 주문이면 이미 안내했으므로 건너뛴다
+                    boolean mine = st == Status.CANCELED && selfCanceled.remove(no);
+                    if (!mine) notifyMyOrder(f.length >= 6 ? f[5] : f[2], st);
+                }
             }
         });
     }
@@ -524,8 +644,14 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
                     "수령 가능", JOptionPane.INFORMATION_MESSAGE);
         } else if (st == Status.MAKING) {
             queueLabel.setToolTipText("대기번호 " + no + "번 제조 시작");
-        } else if (st == Status.CANCELED) {
-            JOptionPane.showMessageDialog(this, "대기번호 " + no + "번 주문이 취소되었습니다.", "주문 취소", JOptionPane.WARNING_MESSAGE);
+        } else if (st == Status.CANCELED) {   // 매장(관리자)이 취소한 경우
+            Toolkit.getDefaultToolkit().beep();
+            toFront();
+            JOptionPane.showMessageDialog(this,
+                    "대기번호 " + no + "번 주문이 매장에서 취소되었습니다.\n"
+                            + "재료 소진 등 매장 사정으로 취소되었을 수 있습니다.\n"
+                            + "자세한 내용은 매장에 문의해 주세요.",
+                    "주문 취소 안내", JOptionPane.WARNING_MESSAGE);
         }
     }
 
