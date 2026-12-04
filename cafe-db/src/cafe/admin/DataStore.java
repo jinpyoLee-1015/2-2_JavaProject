@@ -423,24 +423,169 @@ public class DataStore {
                 rs.getInt("price"), rs.getInt("stock"), rs.getBoolean("manual_sold_out"));
     }
 
+    /** 메뉴 목록 (관리자가 정한 신메뉴·인기 BEST 표시 포함) */
     public List<MenuItem> menuSnapshot() {
         List<MenuItem> list = new ArrayList<>();
         try (Connection c = DBConnect.get();
              Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(
-                     "SELECT id, category, name, price, stock, manual_sold_out FROM menu ORDER BY id")) {
-            while (rs.next()) list.add(readMenu(rs));
+                     "SELECT id, category, name, price, stock, manual_sold_out, is_new, is_best FROM menu ORDER BY id")) {
+            while (rs.next()) {
+                MenuItem m = readMenu(rs);
+                m.isNew = rs.getBoolean("is_new");
+                m.isBest = rs.getBoolean("is_best");
+                list.add(m);
+            }
         } catch (SQLException e) {
             dbError(e);
         }
         return list;
     }
 
+    /** 신메뉴 표시 켜기/끄기 (관리자) */
+    public void setNewMenu(int id, boolean isNew) {
+        setMenuFlag(id, "is_new", isNew, isNew ? "신메뉴 표시: " : "신메뉴 표시 해제: ");
+    }
+
+    /** 인기 BEST 표시 켜기/끄기 (관리자) */
+    public void setBestMenu(int id, boolean isBest) {
+        setMenuFlag(id, "is_best", isBest, isBest ? "인기 BEST 표시: " : "인기 BEST 표시 해제: ");
+    }
+
+    /** 메뉴 표시용 켜기/끄기 열(is_new, is_best) 바꾸기. column 은 위 두 메서드에서만 넘기는 고정 값이다 */
+    private void setMenuFlag(int id, String column, boolean on, String logText) {
+        String name;
+        synchronized (this) {
+            try (Connection c = DBConnect.get()) {
+                try (PreparedStatement ps = c.prepareStatement("UPDATE menu SET " + column + " = ? WHERE id = ?")) {
+                    ps.setBoolean(1, on);
+                    ps.setInt(2, id);
+                    if (ps.executeUpdate() == 0) return;
+                }
+                name = menuName(c, id);
+            } catch (SQLException e) {
+                dbError(e);
+                return;
+            }
+        }
+        log.accept(logText + name);
+        listeners.forEach(Listener::menuChanged);
+    }
+
+    // ---------------------------------------------------------------- 스탬프
+
+    /**
+     * 회원이 지금까지 모은 스탬프 수 = 수령 완료(DONE)된 주문의 음료 수량 합 (디저트 제외).
+     * 주문 기록에서 바로 계산하므로 따로 저장하지 않고, 주문이 취소되면 자동으로 빠진다.
+     */
+    public int stampCount(String memberId) {
+        try (Connection c = DBConnect.get();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT COALESCE(SUM(i.qty), 0) FROM orders o JOIN order_items i ON i.order_no = o.order_no"
+                             + " LEFT JOIN menu m ON m.id = i.menu_id"
+                             + " WHERE o.member_id = ? AND o.status = 'DONE'"
+                             + " AND (m.category IS NULL OR m.category <> ?)")) {
+            ps.setString(1, memberId);
+            ps.setString(2, Protocol.STAMP_EXCLUDED_CATEGORY);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        } catch (SQLException e) {
+            dbError(e);
+            return 0;
+        }
+    }
+
+    // ---------------------------------------------------------------- 나만의 커스텀 메뉴
+
+    /** 회원의 나만의 메뉴 목록 (먼저 저장한 것부터) */
+    public List<CustomMenu> customMenus(String memberId) {
+        List<CustomMenu> list = new ArrayList<>();
+        try (Connection c = DBConnect.get();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT cm.custom_no, cm.title, cm.menu_id, m.name, cm.opt_size, cm.shots, cm.request"
+                             + " FROM custom_menus cm JOIN menu m ON m.id = cm.menu_id"
+                             + " WHERE cm.member_id = ? ORDER BY cm.custom_no")) {
+            ps.setString(1, memberId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    list.add(new CustomMenu(rs.getInt(1), rs.getString(2), rs.getInt(3), rs.getString(4),
+                            rs.getString(5), rs.getInt(6), rs.getString(7)));
+                }
+            }
+        } catch (SQLException e) {
+            dbError(e);
+        }
+        return list;
+    }
+
+    /**
+     * 나만의 메뉴 저장
+     * @return 문제가 있으면 오류 메시지, 정상 저장이면 null
+     */
+    public String addCustomMenu(String memberId, String title, int menuId, String size, int shots, String request) {
+        String t = Protocol.clean(title);
+        String req = OrderItem.cleanRequest(request);
+        if (t.isEmpty()) return "나만의 메뉴 이름을 입력해 주세요.";
+        if (t.length() > Protocol.MAX_CUSTOM_TITLE) return "이름은 " + Protocol.MAX_CUSTOM_TITLE + "자 이내로 입력해 주세요.";
+        if (!Protocol.SIZE_BASIC.equals(size) && !Protocol.SIZE_LARGE.equals(size)) return "사이즈가 올바르지 않습니다.";
+        if (shots < 0 || shots > Protocol.MAX_SHOTS) return "샷 추가는 0~" + Protocol.MAX_SHOTS + "개까지 가능합니다.";
+        synchronized (this) {
+            try (Connection c = DBConnect.get()) {
+                try (PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM menu WHERE id = ?")) {
+                    ps.setInt(1, menuId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        if (rs.getInt(1) == 0) return "없는 메뉴입니다.";
+                    }
+                }
+                try (PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM custom_menus WHERE member_id = ?")) {
+                    ps.setString(1, memberId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        if (rs.getInt(1) >= Protocol.MAX_CUSTOM_MENUS) {
+                            return "나만의 메뉴는 " + Protocol.MAX_CUSTOM_MENUS + "개까지 저장할 수 있습니다.";
+                        }
+                    }
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO custom_menus (member_id, title, menu_id, opt_size, shots, request) VALUES (?, ?, ?, ?, ?, ?)")) {
+                    ps.setString(1, memberId);
+                    ps.setString(2, t);
+                    ps.setInt(3, menuId);
+                    ps.setString(4, size);
+                    ps.setInt(5, shots);
+                    ps.setString(6, req);
+                    ps.executeUpdate();
+                }
+            } catch (SQLException e) {
+                return dbError(e);
+            }
+        }
+        log.accept("나만의 메뉴 저장: " + memberId + " - " + t);
+        return null;
+    }
+
+    /** 나만의 메뉴 삭제 (자기 것만 지울 수 있다) */
+    public String deleteCustomMenu(String memberId, int customNo) {
+        try (Connection c = DBConnect.get();
+             PreparedStatement ps = c.prepareStatement("DELETE FROM custom_menus WHERE custom_no = ? AND member_id = ?")) {
+            ps.setInt(1, customNo);
+            ps.setString(2, memberId);
+            if (ps.executeUpdate() == 0) return "이미 삭제되었거나 없는 나만의 메뉴입니다.";
+        } catch (SQLException e) {
+            return dbError(e);
+        }
+        return null;
+    }
+
     public void addMenu(String category, String name, int price, int stock) {
         synchronized (this) {
             try (Connection c = DBConnect.get();
                  PreparedStatement ps = c.prepareStatement(
-                         "INSERT INTO menu (category, name, price, stock, manual_sold_out) VALUES (?, ?, ?, ?, FALSE)",
+                         // 새로 추가한 메뉴는 신메뉴로 표시해 둔다 (관리자가 '신메뉴 표시 / 해제'로 끌 수 있다)
+                         "INSERT INTO menu (category, name, price, stock, manual_sold_out, is_new) VALUES (?, ?, ?, ?, FALSE, TRUE)",
                          Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, Protocol.clean(category));
                 ps.setString(2, Protocol.clean(name));

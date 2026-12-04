@@ -32,6 +32,8 @@ public class SetupDB {
                     + " price INT NOT NULL,"
                     + " stock INT NOT NULL DEFAULT 0,"
                     + " manual_sold_out BOOLEAN NOT NULL DEFAULT FALSE,"
+                    + " is_new BOOLEAN NOT NULL DEFAULT FALSE,"
+                    + " is_best BOOLEAN NOT NULL DEFAULT FALSE,"
                     + " PRIMARY KEY (id),"
                     + " CONSTRAINT chk_menu_price CHECK (price >= 0),"
                     + " CONSTRAINT chk_menu_stock CHECK (stock >= 0))",
@@ -71,7 +73,12 @@ public class SetupDB {
 
             "CREATE TABLE IF NOT EXISTS cafe.notices (" + SchemaMigration.NOTICES_COLUMNS + ")",
 
-            "CREATE TABLE IF NOT EXISTS cafe.stock_log (" + SchemaMigration.STOCK_LOG_COLUMNS + ")"
+            "CREATE TABLE IF NOT EXISTS cafe.stock_log (" + SchemaMigration.STOCK_LOG_COLUMNS + ")",
+
+            "CREATE TABLE IF NOT EXISTS cafe.custom_menus ("
+                    + SchemaMigration.CUSTOM_MENUS_COLUMNS
+                            .replace("REFERENCES members", "REFERENCES cafe.members")
+                            .replace("REFERENCES menu", "REFERENCES cafe.menu") + ")"
     };
 
     public static void main(String[] args) {

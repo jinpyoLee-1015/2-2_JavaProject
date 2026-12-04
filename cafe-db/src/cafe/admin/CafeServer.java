@@ -41,7 +41,7 @@ public class CafeServer {
      * 이 요청들은 회원이 직접 한 행동이 아니므로 "활동"으로 세지 않는다.
      * (세면 주문이 바뀔 때마다 모든 회원이 활동 중으로 보여 자동 로그아웃이 되지 않는다)
      */
-    private static final Set<String> AUTO_REFRESH = Set.of("PING", "MENU", "MYORDERS", "QUEUE", "NOTICES");
+    private static final Set<String> AUTO_REFRESH = Set.of("PING", "MENU", "MYORDERS", "QUEUE", "NOTICES", "CUSTOMS", "STAMPS");
 
     // ---------------------------------------------------------------- 접속 통계 (하루 기준)
     private LocalDate statsDate = LocalDate.now();
@@ -415,6 +415,28 @@ public class CafeServer {
                     r[0] = "OK";
                     for (int i = 0; i < menu.size(); i++) r[i + 1] = Protocol.pack(menu.get(i).toFields());
                     send(Protocol.pack(r));
+                    break;
+                }
+                case "STAMPS":   // 지금까지 모은 스탬프 수 → OK|개수
+                    ok(String.valueOf(store.stampCount(user.id)));
+                    break;
+                case "CUSTOMS": {   // 나만의 메뉴 목록 → OK|커스텀1|커스텀2|...
+                    List<CustomMenu> list = store.customMenus(user.id);
+                    String[] r = new String[list.size() + 1];
+                    r[0] = "OK";
+                    for (int i = 0; i < list.size(); i++) r[i + 1] = Protocol.pack(list.get(i).toFields());
+                    send(Protocol.pack(r));
+                    break;
+                }
+                case "CUSTOM_ADD": {   // CUSTOM_ADD|이름|메뉴번호|사이즈|샷|요청사항
+                    String e = store.addCustomMenu(user.id, f[1], Integer.parseInt(f[2]), f[3], Integer.parseInt(f[4]),
+                            f.length > 5 ? f[5] : "");
+                    if (e == null) ok(); else err(e);
+                    break;
+                }
+                case "CUSTOM_DEL": {   // CUSTOM_DEL|커스텀번호
+                    String e = store.deleteCustomMenu(user.id, Integer.parseInt(f[1]));
+                    if (e == null) ok(); else err(e);
                     break;
                 }
                 case "NOTICES": {   // 최근 공지 → OK|공지1|공지2|... (공지 = 번호|내용|시각, 최신 순)

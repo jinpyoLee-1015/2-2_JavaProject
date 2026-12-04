@@ -33,6 +33,9 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
     private boolean leaving;
 
     private final JLabel queueLabel = new JLabel("현재 대기 - ");
+    // 스탬프 (머리줄): 음료 1잔당 1개, Protocol.STAMP_GOAL 개마다 무료 음료 1잔
+    private final JLabel stampLabel = new JLabel("스탬프 -");
+    private int stamps = -1;   // 아직 못 받았으면 -1
     // 오늘 날짜와 현재 시각 (1초마다 갱신, 분 단위까지 표시)
     private final JLabel clockLabel = new JLabel(" ");
     private final SimpleDateFormat clockFmt = new SimpleDateFormat("yyyy년 MM월 dd일 (E)  HH:mm", java.util.Locale.KOREAN);
@@ -45,6 +48,10 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
     // 메뉴 검색: 카테고리 또는 메뉴 이름에 입력한 글자가 들어 있는 행만 보여 준다
     private final JTextField searchField = new JTextField(14);
     private final TableRowSorter<DefaultTableModel> menuSorter = new TableRowSorter<>(menuModel);
+    // 카테고리 필터 (전체 + 메뉴에 있는 카테고리들, 메뉴를 받아올 때마다 갱신)
+    private static final String ALL_CATEGORY = "전체";
+    private final JComboBox<String> categoryBox = new JComboBox<>(new String[] { ALL_CATEGORY });
+    private boolean updatingCategories;
     private final JComboBox<String> sizeBox = new JComboBox<>(new String[] { Protocol.SIZE_BASIC, Protocol.SIZE_LARGE + " (+" + Protocol.SIZE_UP_PRICE + "원)" });
     private final JSpinner shotSpin = new JSpinner(new SpinnerNumberModel(0, 0, Protocol.MAX_SHOTS, 1));
     private final JSpinner qtySpin = new JSpinner(new SpinnerNumberModel(1, 1, Protocol.MAX_QTY, 1));
@@ -60,6 +67,16 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
     private final javax.swing.border.TitledBorder noticeBorder = BorderFactory.createTitledBorder("카페 공지");
     private final Timer noticeHighlight = new Timer(5000, e -> setNoticeHighlight(false));
     private final JPanel noticeBox = new JPanel(new BorderLayout());
+
+    // 베스트·신메뉴 안내줄 (메뉴 표 위)
+    private final JLabel highlightLabel = new JLabel(" ");
+    private final JButton saveCustomBtn = new JButton("나만의 메뉴로 저장");
+
+    // 나만의 메뉴 탭
+    private final List<CustomMenu> customs = new ArrayList<>();
+    private final DefaultTableModel customModel = readOnly("나만의 메뉴", "메뉴", "옵션 / 요청사항", "가격", "상태");
+    private final JTable customTable = new JTable(customModel);
+    private final JSpinner customQty = new JSpinner(new SpinnerNumberModel(1, 1, Protocol.MAX_QTY, 1));
 
     // 장바구니 탭
     private final DefaultTableModel cartModel = readOnly("메뉴", "옵션", "수량", "단가", "소계");
@@ -87,6 +104,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         tabs.addTab("메뉴 주문", buildMenuTab());
         tabs.addTab("장바구니", buildCartTab());
         tabs.addTab("내 주문 / 대기 현황", buildOrdersTab());
+        tabs.addTab("나만의 메뉴", buildCustomTab());   // 탭 번호 3 (앞의 0~2번 탭 번호는 그대로)
         add(tabs, BorderLayout.CENTER);
 
         conn.setListener(this);
@@ -118,6 +136,13 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         clockLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 10));
         updateClock();
         clockTimer.start();
+        stampLabel.setOpaque(true);
+        stampLabel.setBackground(new Color(255, 243, 224));
+        stampLabel.setForeground(new Color(150, 75, 0));
+        stampLabel.setFont(stampLabel.getFont().deriveFont(Font.BOLD));
+        stampLabel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(240, 200, 150)), BorderFactory.createEmptyBorder(2, 8, 2, 8)));
+        stampLabel.setToolTipText("수령 완료된 음료 1잔당 스탬프 1개 (디저트 제외). " + Protocol.STAMP_GOAL + "개마다 무료 음료 1잔!");
         right.add(clockLabel);
         right.add(profile);
         right.add(changePw);
@@ -127,6 +152,14 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         h.add(queueLabel, BorderLayout.CENTER);
         queueLabel.setHorizontalAlignment(SwingConstants.CENTER);
         h.add(right, BorderLayout.EAST);
+        // 둘째 줄: 스탬프 (머리줄이 좁아 따로 한 줄을 쓴다)
+        JPanel stampRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        stampRow.setBorder(BorderFactory.createEmptyBorder(6, 0, 0, 0));
+        stampRow.add(stampLabel);
+        JLabel stampHint = new JLabel("   수령 완료된 음료 1잔당 1개 · " + Protocol.STAMP_GOAL + "개 모으면 무료 음료 1잔");
+        stampHint.setForeground(Color.GRAY);
+        stampRow.add(stampHint);
+        h.add(stampRow, BorderLayout.SOUTH);
         h.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 1, 0, Color.LIGHT_GRAY), h.getBorder()));
         return h;
@@ -150,8 +183,15 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
             @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
                 Component comp = super.getTableCellRendererComponent(t, v, sel, foc, r, c);
                 int idx = t.convertRowIndexToModel(r);
-                boolean sold = idx < menu.size() && menu.get(idx).isSoldOut();
+                MenuItem item = idx < menu.size() ? menu.get(idx) : null;
+                boolean sold = item != null && item.isSoldOut();
                 if (!sel) comp.setForeground(sold ? Color.LIGHT_GRAY : Color.BLACK);
+                // 메뉴 이름 칸: 베스트는 주황, 신메뉴는 초록 굵은 글씨
+                comp.setFont(t.getFont());
+                if (c == 1 && item != null && !sold && (item.isBest() || item.isNew)) {
+                    comp.setFont(t.getFont().deriveFont(Font.BOLD));
+                    if (!sel) comp.setForeground(item.isBest() ? new Color(200, 90, 0) : new Color(20, 130, 60));
+                }
                 if (c == 2) setHorizontalAlignment(RIGHT); else setHorizontalAlignment(LEFT);
                 return comp;
             }
@@ -183,6 +223,10 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
             @Override public void removeUpdate(DocumentEvent e) { applyMenuFilter(); }
             @Override public void changedUpdate(DocumentEvent e) { applyMenuFilter(); }
         });
+        categoryBox.addActionListener(e -> { if (!updatingCategories) applyMenuFilter(); });
+        search.add(new JLabel("카테고리"));
+        search.add(categoryBox);
+        search.add(Box.createHorizontalStrut(8));
         search.add(new JLabel("메뉴 검색"));
         search.add(searchField);
         search.add(clearSearch);
@@ -204,9 +248,54 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         gc.gridx = 2; gc.weightx = 1; gc.fill = GridBagConstraints.BOTH;
         south.add(buildNoticeBox(), gc);
 
+        // 베스트·신메뉴 안내줄 (검색줄 아래)
+        highlightLabel.setOpaque(true);
+        highlightLabel.setBackground(new Color(255, 248, 232));
+        highlightLabel.setFont(highlightLabel.getFont().deriveFont(Font.BOLD));
+        highlightLabel.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 12));
+        highlightLabel.setVisible(false);
+        JPanel top = new JPanel(new BorderLayout());
+        top.add(search, BorderLayout.NORTH);
+        top.add(highlightLabel, BorderLayout.SOUTH);
+
         JPanel p = new JPanel(new BorderLayout());
-        p.add(search, BorderLayout.NORTH);
+        p.add(top, BorderLayout.NORTH);
         p.add(new JScrollPane(menuTable), BorderLayout.CENTER);
+        p.add(south, BorderLayout.SOUTH);
+        return p;
+    }
+
+    /** 나만의 메뉴 탭: 저장해 둔 메뉴+옵션을 골라 한 번에 장바구니에 담거나 바로 주문 */
+    private JComponent buildCustomTab() {
+        customTable.setRowHeight(28);
+        customTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        customTable.getTableHeader().setReorderingAllowed(false);
+        customTable.getColumnModel().getColumn(2).setPreferredWidth(260);
+        JButton toCart = new JButton("장바구니 담기");
+        JButton orderNow = new JButton("바로 주문");
+        JButton delete = new JButton("삭제");
+        toCart.addActionListener(e -> customToCart());
+        orderNow.addActionListener(e -> customOrderNow());
+        delete.addActionListener(e -> deleteCustom());
+        customTable.addMouseListener(new java.awt.event.MouseAdapter() {   // 더블클릭 = 장바구니 담기
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) customToCart();
+            }
+        });
+        JPanel south = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
+        south.add(new JLabel("수량"));
+        south.add(customQty);
+        south.add(toCart);
+        south.add(orderNow);
+        south.add(Box.createHorizontalStrut(16));
+        south.add(delete);
+        JLabel note = new JLabel("  '메뉴 주문' 탭에서 메뉴와 옵션·요청사항(얼음 적게, 덜 달게 등)을 고른 뒤 '나만의 메뉴로 저장'을 누르면"
+                + " 여기에 저장됩니다. (최대 " + Protocol.MAX_CUSTOM_MENUS + "개)");
+        note.setForeground(Color.GRAY);
+        note.setBorder(BorderFactory.createEmptyBorder(6, 4, 6, 4));
+        JPanel p = new JPanel(new BorderLayout());
+        p.add(note, BorderLayout.NORTH);
+        p.add(new JScrollPane(customTable), BorderLayout.CENTER);
         p.add(south, BorderLayout.SOUTH);
         return p;
     }
@@ -240,17 +329,43 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         p.add(new JLabel("요청사항"), g);
         g.gridx = 1; g.gridwidth = 5; g.fill = GridBagConstraints.HORIZONTAL;
         p.add(requestField, g);
-        JLabel hint = new JLabel("예) 연하게 · 진하게 · 얼음 적게 · 시럽 추가 (가격 변동 없음)");
+        // 자주 쓰는 요청사항 빠른 입력 버튼 (누르면 요청사항 칸에 이어 붙는다, 직접 입력도 그대로 가능)
+        JPanel quick = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        for (String q : QUICK_REQUESTS) {
+            JButton b = new JButton(q);
+            b.setMargin(new Insets(1, 6, 1, 6));
+            b.setFont(b.getFont().deriveFont(b.getFont().getSize2D() - 1f));
+            b.setFocusable(false);
+            b.addActionListener(e -> appendRequest(q));
+            quick.add(b);
+        }
+        JLabel hint = new JLabel("(가격 변동 없음)");
         hint.setForeground(Color.GRAY);
         hint.setFont(hint.getFont().deriveFont(hint.getFont().getSize2D() - 1f));
+        quick.add(hint);
         g.gridy = 2; g.gridx = 1; g.fill = GridBagConstraints.NONE;
-        p.add(hint, g);
+        p.add(quick, g);
         return p;
+    }
+
+    /** 요청사항 빠른 입력 버튼 */
+    private static final String[] QUICK_REQUESTS = { "빨대 X", "빨대 2개", "얼음 적게", "연하게", "덜 달게" };
+
+    /** 요청사항 칸에 빠른 입력 문구를 덧붙인다 (이미 있으면 다시 넣지 않고, 최대 길이를 넘으면 안내) */
+    private void appendRequest(String text) {
+        String cur = requestField.getText().trim();
+        for (String part : cur.split(",")) if (part.trim().equals(text)) return;
+        String next = cur.isEmpty() ? text : cur + ", " + text;
+        if (next.length() > Protocol.MAX_REQUEST) {
+            JOptionPane.showMessageDialog(this, "요청사항은 " + Protocol.MAX_REQUEST + "자까지 입력할 수 있어요.");
+            return;
+        }
+        requestField.setText(next);
     }
 
     /** 담기 영역 (폭 고정): 남은 수량 / 합계 / 장바구니 담기. 창 크기와 상관없이 항상 보인다 */
     private JComponent buildActionPanel() {
-        JPanel p = new JPanel(new GridLayout(3, 1, 0, 4));
+        JPanel p = new JPanel(new GridLayout(4, 1, 0, 4));
         p.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 1, 0, 1, new Color(225, 225, 225)),
                 BorderFactory.createEmptyBorder(6, 12, 6, 12)));
@@ -260,7 +375,10 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         p.add(stockLabel);
         p.add(priceLabel);
         p.add(addBtn);
-        Dimension d = new Dimension(230, 104);
+        saveCustomBtn.setToolTipText("지금 고른 메뉴·사이즈·샷·요청사항을 이름 붙여 저장해 두고 '나만의 메뉴' 탭에서 한 번에 주문");
+        saveCustomBtn.addActionListener(e -> saveCustom());
+        p.add(saveCustomBtn);
+        Dimension d = new Dimension(230, 136);
         p.setPreferredSize(d);
         p.setMinimumSize(d);
         return p;
@@ -345,10 +463,14 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         });
         JButton refresh = new JButton("새로고침");
         JButton cancel = new JButton("선택한 주문 취소 (접수 대기만)");
+        JButton reorder = new JButton("다시 주문 (장바구니에 담기)");
+        reorder.setToolTipText("선택한 주문과 같은 메뉴·옵션·요청사항을 지금 가격으로 장바구니에 담습니다");
         refresh.addActionListener(e -> refreshAll());
         cancel.addActionListener(e -> cancelSelected());
+        reorder.addActionListener(e -> reorderSelected());
         JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
         top.add(refresh);
+        top.add(reorder);
         top.add(cancel);
         JPanel p = new JPanel(new BorderLayout());
         p.add(top, BorderLayout.NORTH);
@@ -358,12 +480,31 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
 
     // ---------------------------------------------------------------- 메뉴 / 장바구니 동작
 
-    /** 검색창 내용으로 메뉴 목록을 거른다 (카테고리/이름, 대소문자 구분 없음) */
+    /** 카테고리 선택 + 검색창 내용으로 메뉴 목록을 거른다 (검색은 카테고리/이름, 대소문자 구분 없음) */
     private void applyMenuFilter() {
+        List<RowFilter<DefaultTableModel, Integer>> filters = new ArrayList<>();
+        Object cat = categoryBox.getSelectedItem();
+        if (cat != null && !ALL_CATEGORY.equals(cat)) {
+            filters.add(RowFilter.regexFilter("^" + java.util.regex.Pattern.quote(cat.toString()) + "$", 0));
+        }
         String q = searchField.getText().trim();
-        if (q.isEmpty()) menuSorter.setRowFilter(null);
-        else menuSorter.setRowFilter(RowFilter.regexFilter("(?i)" + java.util.regex.Pattern.quote(q), 0, 1));
+        if (!q.isEmpty()) filters.add(RowFilter.regexFilter("(?i)" + java.util.regex.Pattern.quote(q), 0, 1));
+        menuSorter.setRowFilter(filters.isEmpty() ? null : RowFilter.andFilter(filters));
         updateMenuControls();
+    }
+
+    /** 메뉴에 있는 카테고리로 선택 목록을 다시 만든다 (고르고 있던 카테고리는 유지) */
+    private void updateCategories() {
+        Object keep = categoryBox.getSelectedItem();
+        java.util.LinkedHashSet<String> cats = new java.util.LinkedHashSet<>();
+        for (MenuItem m : menu) cats.add(m.category);
+        updatingCategories = true;
+        categoryBox.removeAllItems();
+        categoryBox.addItem(ALL_CATEGORY);
+        for (String c : cats) categoryBox.addItem(c);
+        categoryBox.setSelectedItem(keep != null && cats.contains(keep.toString()) ? keep : ALL_CATEGORY);
+        updatingCategories = false;
+        applyMenuFilter();
     }
 
     private MenuItem selectedMenu() {
@@ -392,6 +533,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
     private void updateMenuControls() {
         if (updatingControls) return;
         MenuItem m = selectedMenu();
+        saveCustomBtn.setEnabled(m != null);   // 품절 메뉴도 나중을 위해 저장은 할 수 있다
         if (m == null) {
             stockLabel.setText("메뉴를 선택하세요");
             stockLabel.setForeground(Color.DARK_GRAY);
@@ -509,6 +651,193 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         refreshOrders();
         refreshQueue();
         refreshNotices();
+        refreshCustoms();
+        refreshStamps();
+    }
+
+    /** 스탬프 수를 받아 머리줄에 표시. 목표 개수를 새로 채우면 축하 안내 */
+    private void refreshStamps() {
+        UiUtil.async(() -> conn.request("STAMPS"), r -> {
+            if (!r[0].equals("OK")) return;
+            int now = Integer.parseInt(r[1]);
+            int goal = Protocol.STAMP_GOAL;
+            boolean reached = stamps >= 0 && now / goal > stamps / goal;
+            stamps = now;
+            int cur = now % goal;
+            StringBuilder dots = new StringBuilder();
+            for (int i = 0; i < goal; i++) dots.append(i < cur ? "●" : "○");
+            int free = now / goal;
+            stampLabel.setText("스탬프 " + dots + " " + cur + "/" + goal + (free > 0 ? "  (무료 음료 " + free + "잔)" : ""));
+            if (reached) {
+                JOptionPane.showMessageDialog(this, "스탬프 " + goal + "개를 모았어요! ☕\n매장에서 무료 음료 1잔으로 교환할 수 있습니다.",
+                        "스탬프 적립", JOptionPane.INFORMATION_MESSAGE);
+            }
+        }, this::onError);
+    }
+
+    /** 메뉴 표 위 안내줄: 관리자가 정한 인기 BEST 와 신메뉴 (둘 다 없으면 숨김) */
+    private void updateHighlight() {
+        List<String> best = new ArrayList<>();
+        List<String> fresh = new ArrayList<>();
+        for (MenuItem m : menu) {
+            if (m.isBest()) best.add(m.name);
+            if (m.isNew) fresh.add(m.name);
+        }
+        StringBuilder sb = new StringBuilder("<html>");
+        if (!best.isEmpty()) {
+            sb.append("<font color='#c85a00'>★ 인기 BEST</font>&nbsp; ").append(esc(String.join(", ", best)));
+        }
+        if (!fresh.isEmpty()) {
+            if (!best.isEmpty()) sb.append("&nbsp;&nbsp;|&nbsp;&nbsp;");
+            sb.append("<font color='#14823c'>NEW 신메뉴</font>&nbsp; ").append(esc(String.join(", ", fresh)));
+        }
+        highlightLabel.setText(sb.append("</html>").toString());
+        highlightLabel.setVisible(!best.isEmpty() || !fresh.isEmpty());
+    }
+
+    private static String esc(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    // ---------------------------------------------------------------- 나만의 커스텀 메뉴
+
+    private MenuItem findMenu(int id) {
+        for (MenuItem m : menu) if (m.id == id) return m;
+        return null;
+    }
+
+    /** 메뉴 주문 탭에서 지금 고른 메뉴·사이즈·샷·요청사항을 나만의 메뉴로 저장 */
+    private void saveCustom() {
+        MenuItem m = selectedMenu();
+        if (m == null) {
+            JOptionPane.showMessageDialog(this, "저장할 메뉴를 먼저 선택해 주세요.");
+            return;
+        }
+        String size = currentSize();
+        int shots = (Integer) shotSpin.getValue();
+        String request = OrderItem.cleanRequest(requestField.getText());
+        String option = new OrderItem(m.id, m.name, size, shots, 1, 0, request).optionText();
+        String def = m.name.length() > Protocol.MAX_CUSTOM_TITLE ? m.name.substring(0, Protocol.MAX_CUSTOM_TITLE) : m.name;
+        Object in = JOptionPane.showInputDialog(this,
+                "'" + m.name + " (" + option + ")'을(를) 나만의 메뉴로 저장합니다.\n이름을 정해 주세요. (예: 아침 아아, 덜 단 라떼)",
+                "나만의 메뉴로 저장", JOptionPane.PLAIN_MESSAGE, null, null, "나의 " + def);
+        if (in == null) return;
+        String title = Protocol.clean(in.toString().replace('|', '/'));
+        UiUtil.async(() -> conn.request("CUSTOM_ADD", title, String.valueOf(m.id), size, String.valueOf(shots), request), r -> {
+            if (r[0].equals("OK")) {
+                refreshCustoms();
+                JOptionPane.showMessageDialog(this, "'" + title + "'을(를) 나만의 메뉴에 저장했습니다.\n'나만의 메뉴' 탭에서 한 번에 주문할 수 있어요.",
+                        "나만의 메뉴", JOptionPane.INFORMATION_MESSAGE);
+            } else {
+                JOptionPane.showMessageDialog(this, r[1], "저장 실패", JOptionPane.WARNING_MESSAGE);
+            }
+        }, this::onError);
+    }
+
+    private void refreshCustoms() {
+        UiUtil.async(() -> conn.request("CUSTOMS"), r -> {
+            if (!r[0].equals("OK")) return;
+            customs.clear();
+            for (int i = 1; i < r.length; i++) customs.add(CustomMenu.fromFields(Protocol.unpack(r[i])));
+            renderCustoms();
+        }, this::onError);
+    }
+
+    /** 나만의 메뉴 표 다시 그리기 (가격은 지금 메뉴 가격 기준) */
+    private void renderCustoms() {
+        int sel = customTable.getSelectedRow();
+        customModel.setRowCount(0);
+        for (CustomMenu cm : customs) {
+            MenuItem m = findMenu(cm.menuId);
+            String price = m == null ? "-" : UiUtil.won(OrderItem.calcUnitPrice(m.price, cm.size, cm.shots));
+            String state = m == null ? "메뉴 없음" : m.isSoldOut() ? "품절" : "주문 가능";
+            customModel.addRow(new Object[] { cm.title, cm.menuName, cm.optionText(), price, state });
+        }
+        if (sel >= 0 && sel < customModel.getRowCount()) customTable.setRowSelectionInterval(sel, sel);
+        tabs.setTitleAt(3, customs.isEmpty() ? "나만의 메뉴" : "나만의 메뉴 (" + customs.size() + ")");
+    }
+
+    private CustomMenu selectedCustom() {
+        int r = customTable.getSelectedRow();
+        if (r < 0 || r >= customs.size()) {
+            JOptionPane.showMessageDialog(this, "나만의 메뉴를 먼저 선택해 주세요.");
+            return null;
+        }
+        return customs.get(r);
+    }
+
+    /** 선택한 나만의 메뉴를 주문 항목으로 만든다. 품절·재고 부족이면 안내하고 null */
+    private OrderItem customItem(CustomMenu cm, boolean countCart) {
+        MenuItem m = findMenu(cm.menuId);
+        if (m == null || m.isSoldOut()) {
+            JOptionPane.showMessageDialog(this, "'" + cm.menuName + "'은(는) 지금 주문할 수 없습니다. (품절)", "나만의 메뉴",
+                    JOptionPane.WARNING_MESSAGE);
+            return null;
+        }
+        int qty = (Integer) customQty.getValue();
+        int available = countCart ? availableQty(m) : m.stock;
+        if (qty > available) {
+            JOptionPane.showMessageDialog(this, available <= 0 ? "'" + m.name + "'은(는) 더 담을 수 없습니다."
+                    : "재고가 부족합니다. '" + m.name + "'은(는) " + available + "개까지 가능합니다.", "나만의 메뉴", JOptionPane.WARNING_MESSAGE);
+            return null;
+        }
+        return new OrderItem(m.id, m.name, cm.size, cm.shots, qty, OrderItem.calcUnitPrice(m.price, cm.size, cm.shots), cm.request);
+    }
+
+    private void customToCart() {
+        CustomMenu cm = selectedCustom();
+        if (cm == null) return;
+        OrderItem item = customItem(cm, true);
+        if (item == null) return;
+        boolean merged = false;
+        for (int i = 0; i < cart.size(); i++) {
+            OrderItem o = cart.get(i);
+            if (o.sameAs(item)) {   // 같은 메뉴·옵션·요청사항이면 수량만 합친다
+                cart.set(i, o.withQty(Math.min(Protocol.MAX_QTY, o.qty + item.qty)));
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) cart.add(item);
+        refreshCart();
+        customQty.setValue(1);
+        JOptionPane.showMessageDialog(this, "'" + cm.title + "'을(를) 장바구니에 담았습니다.", "장바구니", JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    /** 장바구니를 거치지 않고 나만의 메뉴 하나만 바로 주문 (장바구니에 담긴 것은 그대로 둔다) */
+    private void customOrderNow() {
+        CustomMenu cm = selectedCustom();
+        if (cm == null) return;
+        OrderItem item = customItem(cm, false);
+        if (item == null) return;
+        if (JOptionPane.showConfirmDialog(this, item.summary() + "\n총 " + UiUtil.won(item.lineTotal()) + " 바로 주문할까요?",
+                "바로 주문", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        List<OrderItem> one = new ArrayList<>();
+        one.add(item);
+        String packed = OrderItem.packList(one);
+        UiUtil.async(() -> conn.request("ORDER", packed), r -> {
+            if (r[0].equals("OK")) {
+                customQty.setValue(1);
+                JOptionPane.showMessageDialog(this,
+                        "주문이 접수되었습니다!\n\n대기번호: " + (r.length > 4 ? r[4] : r[1]) + "번\n내 앞 대기: " + r[2] + "팀\n예상 소요 시간: 약 " + r[3] + "분",
+                        "주문 완료", JOptionPane.INFORMATION_MESSAGE);
+                tabs.setSelectedIndex(2);
+            } else {
+                JOptionPane.showMessageDialog(this, r[1], "주문 실패", JOptionPane.WARNING_MESSAGE);
+            }
+            refreshAll();
+        }, this::onError);
+    }
+
+    private void deleteCustom() {
+        CustomMenu cm = selectedCustom();
+        if (cm == null) return;
+        if (JOptionPane.showConfirmDialog(this, "'" + cm.title + "'을(를) 나만의 메뉴에서 삭제할까요?", "삭제",
+                JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        UiUtil.async(() -> conn.request("CUSTOM_DEL", String.valueOf(cm.no)), r -> {
+            if (!r[0].equals("OK")) JOptionPane.showMessageDialog(this, r[1], "삭제 실패", JOptionPane.WARNING_MESSAGE);
+            refreshCustoms();
+        }, this::onError);
     }
 
     /** 서버에서 최근 공지를 받아 공지칸에 표시 (최신 공지가 맨 위) */
@@ -537,8 +866,11 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
             for (int i = 1; i < r.length; i++) {
                 MenuItem m = MenuItem.fromFields(Protocol.unpack(r[i]));
                 menu.add(m);
-                menuModel.addRow(new Object[] { m.category, m.name, UiUtil.won(m.price), m.isSoldOut() ? "품절" : "주문 가능" });
+                menuModel.addRow(new Object[] { m.category, m.badge() + m.name, UiUtil.won(m.price), m.isSoldOut() ? "품절" : "주문 가능" });
             }
+            updateHighlight();
+            updateCategories();
+            renderCustoms();   // 나만의 메뉴의 가격·품절 상태도 메뉴에 따라 바뀐다
             for (int i = 0; i < menu.size(); i++) {
                 if (menu.get(i).id == keepId) {
                     int v = menuTable.convertRowIndexToView(i);
@@ -570,6 +902,56 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
             java.util.Collections.reverse(myOrders);
             for (Object[] row : rows) orderModel.addRow(row);
         }, this::onError);
+    }
+
+    /**
+     * 선택한 지난 주문을 그대로 장바구니에 다시 담는다.
+     * 가격은 지금 메뉴 가격으로 다시 계산하고, 품절·삭제된 메뉴나 재고가 모자란 메뉴는 빼거나 줄인 뒤 알려 준다.
+     */
+    private void reorderSelected() {
+        int r = orderTable.getSelectedRow();
+        if (r < 0 || r >= myOrders.size()) {
+            JOptionPane.showMessageDialog(this, "다시 주문할 주문을 먼저 선택해 주세요.");
+            return;
+        }
+        Order o = myOrders.get(r);
+        List<String> skipped = new ArrayList<>();
+        int added = 0;
+        for (OrderItem it : o.items) {
+            MenuItem m = findMenu(it.menuId);
+            if (m == null || m.isSoldOut()) {
+                skipped.add(it.name + (m == null ? " (판매 종료)" : " (품절)"));
+                continue;
+            }
+            int qty = Math.min(it.qty, availableQty(m));
+            if (qty <= 0) {
+                skipped.add(it.name + " (재고 부족)");
+                continue;
+            }
+            if (qty < it.qty) skipped.add(it.name + " (재고 부족으로 " + qty + "개만 담음)");
+            OrderItem item = new OrderItem(m.id, m.name, it.size, it.shots, qty,
+                    OrderItem.calcUnitPrice(m.price, it.size, it.shots), it.request);
+            boolean merged = false;
+            for (int i = 0; i < cart.size(); i++) {
+                if (cart.get(i).sameAs(item)) {
+                    cart.set(i, cart.get(i).withQty(Math.min(Protocol.MAX_QTY, cart.get(i).qty + qty)));
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) cart.add(item);
+            added++;
+        }
+        refreshCart();
+        if (added == 0) {
+            JOptionPane.showMessageDialog(this, "담을 수 있는 메뉴가 없습니다.\n" + String.join("\n", skipped),
+                    "다시 주문", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        String msg = "지난 주문을 장바구니에 담았습니다. (지금 가격 기준)";
+        if (!skipped.isEmpty()) msg += "\n\n담지 못한 메뉴:\n" + String.join("\n", skipped);
+        JOptionPane.showMessageDialog(this, msg, "다시 주문", skipped.isEmpty() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
+        tabs.setSelectedIndex(1);
     }
 
     /** 예상 수령 시각: 지금 + (내 앞 대기 팀 수 + 1) x 주문 1건당 제조 시간 */
@@ -626,6 +1008,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
                 refreshOrders();
                 refreshQueue();
                 if (f[4].equals(myId)) {
+                    refreshStamps();   // 내 주문이 수령 완료되면 스탬프가 늘어난다
                     Status st = Status.fromName(f[3]);
                     int no = Integer.parseInt(f[2]);
                     // 내가 직접 취소한 주문이면 이미 안내했으므로 건너뛴다

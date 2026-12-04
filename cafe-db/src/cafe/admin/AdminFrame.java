@@ -51,6 +51,8 @@ public class AdminFrame extends JFrame {
     private final List<Integer> orderRowNos = new ArrayList<>();
     // 표의 각 행의 요청사항 모음 (없으면 빈 문자열). 요청사항이 있는 주문은 살구색으로 강조한다
     private final List<String> orderRowRequests = new ArrayList<>();
+    /** 주문 표 각 행의 주문 (주문 내용 칸을 메뉴별 한 줄씩, 옵션은 색으로 보여 줄 때 사용) */
+    private final List<Order> orderRowOrders = new ArrayList<>();
     private static final Color REQUEST_BG = new Color(255, 234, 210);   // 살구색 (접수 대기의 노란색과 구분)
     private final JCheckBox showFinished = new JCheckBox("수령 완료/취소 주문도 표시");
     private final JCheckBox orderSoundEnabled = new JCheckBox("새 주문 알림음", true);
@@ -401,6 +403,27 @@ public class AdminFrame extends JFrame {
                 return this;
             }
         });
+        // 주문 내용 칸: 메뉴마다 한 줄씩, 추가 옵션은 파란색, 요청사항은 빨간 굵은 글씨 (행 높이는 메뉴 수만큼 늘어난다)
+        orderTable.getColumnModel().getColumn(2).setCellRenderer(new DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
+                super.getTableCellRendererComponent(t, v, sel, foc, r, c);
+                int m = t.convertRowIndexToModel(r);
+                Order o = m < orderRowOrders.size() ? orderRowOrders.get(m) : null;
+                String req = m < orderRowRequests.size() ? orderRowRequests.get(m) : "";
+                if (!sel) {
+                    setBackground(req.isEmpty() ? t.getBackground() : REQUEST_BG);
+                    setForeground(t.getForeground());
+                }
+                setVerticalAlignment(TOP);
+                setToolTipText(req.isEmpty() ? null : "요청사항 - " + req);
+                if (o == null) return this;
+                setText(orderItemsHtml(o, sel));
+                int lines = Math.max(1, o.items.size());
+                int h = Math.max(26, lines * (getFontMetrics(getFont()).getHeight() + 2) + 8);
+                if (t.getRowHeight(r) != h) t.setRowHeight(r, h);
+                return this;
+            }
+        });
         JButton start = new JButton("제조 시작");
         JButton ready = new JButton("제조 완료 (수령 가능 알림)");
         JButton done = new JButton("수령 완료");
@@ -588,9 +611,11 @@ public class AdminFrame extends JFrame {
         orderModel.setRowCount(0);
         orderRowNos.clear();
         orderRowRequests.clear();
+        orderRowOrders.clear();
         for (Order o : store.ordersSnapshot()) {
             if (!showFinished.isSelected() && o.status.isFinished()) continue;
             orderRowNos.add(o.no);
+            orderRowOrders.add(o);
             List<String> reqs = new ArrayList<>();
             for (OrderItem it : o.items) if (!it.request.isEmpty()) reqs.add(it.name + ": " + it.request);
             orderRowRequests.add(String.join(" / ", reqs));
@@ -606,6 +631,34 @@ public class AdminFrame extends JFrame {
         }
         updateOrderCount();
     }
+    /**
+     * 주문 내용 HTML: 메뉴마다 한 줄
+     *   아메리카노 x2  [라지] [샷 +2]  요청: 빨대 X
+     * 추가 옵션(라지·샷)은 파란색, 요청사항은 빨간 굵은 글씨. 선택된 행은 글자색을 그대로 둔다.
+     */
+    private static String orderItemsHtml(Order o, boolean selected) {
+        String blue = selected ? "" : " color='#1a5fb4'";
+        String red = selected ? "" : " color='#c01c28'";
+        StringBuilder sb = new StringBuilder("<html>");
+        for (int i = 0; i < o.items.size(); i++) {
+            OrderItem it = o.items.get(i);
+            if (i > 0) sb.append("<br>");
+            sb.append("<b>").append(html(it.name)).append("</b> x").append(it.qty);
+            List<String> opts = new ArrayList<>();
+            if (Protocol.SIZE_LARGE.equals(it.size)) opts.add("[" + Protocol.SIZE_LARGE + "]");
+            if (it.shots > 0) opts.add("[샷 +" + it.shots + "]");
+            if (!opts.isEmpty()) sb.append("&nbsp;&nbsp;<font").append(blue).append(">").append(String.join(" ", opts)).append("</font>");
+            if (!it.request.isEmpty()) {
+                sb.append("&nbsp;&nbsp;<font").append(red).append("><b>요청: ").append(html(it.request)).append("</b></font>");
+            }
+        }
+        return sb.append("</html>").toString();
+    }
+
+    private static String html(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
     /** 상태 칸 색상 */
     private static class StatusRenderer extends DefaultTableCellRenderer {
         @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc, int r, int c) {
@@ -634,6 +687,20 @@ public class AdminFrame extends JFrame {
         JButton stock = new JButton("재고 수정");
         JButton sold = new JButton("품절 처리 / 해제");
         JButton history = new JButton("재고 변동 기록");
+        JButton fresh = new JButton("신메뉴 표시 / 해제");
+        fresh.setToolTipText("회원 화면에서 메뉴 이름 앞에 [NEW]를 붙이고 위쪽 안내줄에 신메뉴로 소개합니다");
+        fresh.addActionListener(e -> {
+            MenuItem cur = selectedMenu();
+            if (cur == null) return;
+            store.setNewMenu(cur.id, !cur.isNew);
+        });
+        JButton best = new JButton("인기 BEST 표시 / 해제");
+        best.setToolTipText("회원 화면에서 메뉴 이름 앞에 [BEST]를 붙이고 위쪽 안내줄에 인기 메뉴로 소개합니다");
+        best.addActionListener(e -> {
+            MenuItem cur = selectedMenu();
+            if (cur == null) return;
+            store.setBestMenu(cur.id, !cur.isBest);
+        });
         history.addActionListener(e -> showStockLogDialog());
         add.addActionListener(e -> {
             MenuItem m = menuDialog(null);
@@ -670,7 +737,7 @@ public class AdminFrame extends JFrame {
             store.setManualSoldOut(cur.id, !cur.manualSoldOut);
         });
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
-        for (JButton b : new JButton[] { add, edit, del, stock, sold }) buttons.add(b);
+        for (JButton b : new JButton[] { add, edit, del, stock, sold, best, fresh }) buttons.add(b);
         buttons.add(Box.createHorizontalStrut(16));
         buttons.add(history);
         // 재고 부족 경고줄 (부족한 메뉴가 있을 때만 보인다)
@@ -764,7 +831,8 @@ public class AdminFrame extends JFrame {
 		} else {
 		    state = "판매 중";
 		}
-            menuModel.addRow(new Object[] { m.id, m.category, m.name, UiUtil.won(m.price), m.stock, state });
+            // 메뉴 이름 앞에 [BEST] / [NEW] 표시 (회원 화면과 같은 표시)
+            menuModel.addRow(new Object[] { m.id, m.category, m.badge() + m.name, UiUtil.won(m.price), m.stock, state });
         }
         updateLowStockBanner();
         if (keepId >= 0) {

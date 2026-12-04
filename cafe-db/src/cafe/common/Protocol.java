@@ -97,6 +97,22 @@ public final class Protocol {
     /** 주문 요청사항 최대 길이 (예: 연하게, 시럽 추가) */
     public static final int MAX_REQUEST = 50;
 
+    /**
+     * 나만의 커스텀 메뉴 (회원이 자주 먹는 메뉴 + 옵션 + 요청사항을 저장해 두고 한 번에 담기/주문)
+     *  CUSTOMS                                            → OK|커스텀1|커스텀2|... (커스텀 = CustomMenu.toFields)
+     *  CUSTOM_ADD|이름|메뉴번호|사이즈|샷|요청사항           → OK  또는  ERR|사유
+     *  CUSTOM_DEL|커스텀번호                                → OK  또는  ERR|사유
+     */
+    public static final int MAX_CUSTOM_MENUS = 10;
+
+    /**
+     * 스탬프: 수령 완료(DONE)된 주문의 음료 1잔당 1개 (디저트는 제외). STAMP_GOAL 개마다 무료 음료 1잔.
+     *  STAMPS → OK|지금까지 모은 스탬프 수
+     */
+    public static final int STAMP_GOAL = 10;
+    public static final String STAMP_EXCLUDED_CATEGORY = "디저트";
+    public static final int MAX_CUSTOM_TITLE = 20;
+
     public static String clean(String s) {
         if (s == null) return "";
         return s.replaceAll("[\\p{Cntrl}]", " ").trim();

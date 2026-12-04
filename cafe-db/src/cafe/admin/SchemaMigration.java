@@ -16,6 +16,8 @@ import java.util.List;
  *  5) 관리자 공지를 저장하는 notices 테이블 만들기
  *  6) 재고 변동을 기록하는 stock_log 테이블 만들기
  *  7) order_items 에 요청사항(request) 열 추가 (예: 연하게, 시럽 추가)
+ *  8) menu 에 신메뉴 표시(is_new)·인기 BEST 표시(is_best) 열 추가
+ *  9) 나만의 커스텀 메뉴를 저장하는 custom_menus 테이블 만들기
  * 이미 적용된 단계는 건너뛰므로 몇 번을 실행해도 안전하다.
  * 한 단계가 실패해도 프로그램은 계속 실행되고, 결과는 messages() 로 확인할 수 있다.
  */
@@ -45,6 +47,49 @@ final class SchemaMigration {
         createNotices(c);
         createStockLog(c);
         addRequestColumn(c);
+        addIsNewColumn(c);
+        createCustomMenus(c);
+    }
+
+    // ---------------------------------------------------------------- 9) 나만의 커스텀 메뉴 테이블
+
+    /** custom_menus 테이블 정의 (schema.sql / SetupDB 와 같은 내용). 회원 탈퇴·메뉴 삭제 시 함께 지워진다. */
+    static final String CUSTOM_MENUS_COLUMNS = "custom_no INT NOT NULL AUTO_INCREMENT,"
+            + " member_id VARCHAR(15) NOT NULL COMMENT '학번',"
+            + " title VARCHAR(" + Protocol.MAX_CUSTOM_TITLE + ") NOT NULL COMMENT '나만의 메뉴 이름',"
+            + " menu_id INT NOT NULL COMMENT '메뉴 번호',"
+            + " opt_size VARCHAR(10) NOT NULL COMMENT '사이즈',"
+            + " shots INT NOT NULL DEFAULT 0 COMMENT '샷 추가',"
+            + " request VARCHAR(100) NOT NULL DEFAULT '' COMMENT '요청사항 (예: 얼음 적게, 덜 달게)',"
+            + " created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            + " PRIMARY KEY (custom_no),"
+            + " KEY idx_custom_member (member_id),"
+            + " CONSTRAINT fk_custom_member FOREIGN KEY (member_id) REFERENCES members (id) ON DELETE CASCADE,"
+            + " CONSTRAINT fk_custom_menu FOREIGN KEY (menu_id) REFERENCES menu (id) ON DELETE CASCADE,"
+            + " CONSTRAINT chk_custom_shots CHECK (shots >= 0)";
+
+    private void createCustomMenus(Connection c) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'custom_menus'");
+             ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            if (rs.getInt(1) > 0) return;
+        }
+        exec(c, "CREATE TABLE custom_menus (" + CUSTOM_MENUS_COLUMNS + ") COMMENT '나만의 커스텀 메뉴'");
+        messages.add("나만의 커스텀 메뉴를 저장하는 custom_menus 테이블 생성");
+    }
+
+    // ---------------------------------------------------------------- 8) 신메뉴 표시 열
+
+    private void addIsNewColumn(Connection c) throws SQLException {
+        if (!hasColumn(c, "menu", "is_new")) {
+            exec(c, "ALTER TABLE menu ADD COLUMN is_new BOOLEAN NOT NULL DEFAULT FALSE COMMENT '신메뉴 표시' AFTER manual_sold_out");
+            messages.add("menu 에 신메뉴 표시(is_new) 열 추가");
+        }
+        if (!hasColumn(c, "menu", "is_best")) {
+            exec(c, "ALTER TABLE menu ADD COLUMN is_best BOOLEAN NOT NULL DEFAULT FALSE COMMENT '인기 BEST 표시' AFTER is_new");
+            messages.add("menu 에 인기 BEST 표시(is_best) 열 추가");
+        }
     }
 
     // ---------------------------------------------------------------- 7) 주문 요청사항 열

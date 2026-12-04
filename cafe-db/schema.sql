@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS menu (
     price           INT         NOT NULL,
     stock           INT         NOT NULL DEFAULT 0,
     manual_sold_out BOOLEAN     NOT NULL DEFAULT FALSE,
+    is_new          BOOLEAN     NOT NULL DEFAULT FALSE COMMENT '신메뉴 표시',
+    is_best         BOOLEAN     NOT NULL DEFAULT FALSE COMMENT '인기 BEST 표시',
     PRIMARY KEY (id),
     CONSTRAINT chk_menu_price CHECK (price >= 0),
     CONSTRAINT chk_menu_stock CHECK (stock >= 0)
@@ -100,6 +102,23 @@ CREATE TABLE IF NOT EXISTS stock_log (
     KEY idx_stock_log_time (created_at),
     CONSTRAINT chk_stock_log_after CHECK (stock_after >= 0)
 ) COMMENT '재고 변동 기록';
+
+-- 나만의 커스텀 메뉴 (회원이 자주 먹는 메뉴 + 옵션 + 요청사항을 저장. 회원 탈퇴·메뉴 삭제 시 함께 지워진다)
+CREATE TABLE IF NOT EXISTS custom_menus (
+    custom_no  INT          NOT NULL AUTO_INCREMENT,
+    member_id  VARCHAR(15)  NOT NULL COMMENT '학번',
+    title      VARCHAR(20)  NOT NULL COMMENT '나만의 메뉴 이름',
+    menu_id    INT          NOT NULL COMMENT '메뉴 번호',
+    opt_size   VARCHAR(10)  NOT NULL COMMENT '사이즈',
+    shots      INT          NOT NULL DEFAULT 0 COMMENT '샷 추가',
+    request    VARCHAR(100) NOT NULL DEFAULT '' COMMENT '요청사항 (예: 얼음 적게, 덜 달게)',
+    created_at DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (custom_no),
+    KEY idx_custom_member (member_id),
+    CONSTRAINT fk_custom_member FOREIGN KEY (member_id) REFERENCES members (id) ON DELETE CASCADE,
+    CONSTRAINT fk_custom_menu FOREIGN KEY (menu_id) REFERENCES menu (id) ON DELETE CASCADE,
+    CONSTRAINT chk_custom_shots CHECK (shots >= 0)
+) COMMENT '나만의 커스텀 메뉴';
 
 -- CHECK 제약은 MySQL 8.0.16 이상에서만 실제로 검사된다. (그 미만 버전은 문법만 받아들이고 무시)
 -- 예전 구조로 이미 만든 DB 는 관리자 프로그램이 시작할 때 SchemaMigration 이 새 구조로 자동 변경한다.
