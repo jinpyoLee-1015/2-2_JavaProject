@@ -41,7 +41,7 @@ public class CafeServer {
      * 이 요청들은 회원이 직접 한 행동이 아니므로 "활동"으로 세지 않는다.
      * (세면 주문이 바뀔 때마다 모든 회원이 활동 중으로 보여 자동 로그아웃이 되지 않는다)
      */
-    private static final Set<String> AUTO_REFRESH = Set.of("PING", "MENU", "MYORDERS", "QUEUE", "NOTICES", "CUSTOMS", "STAMPS");
+    private static final Set<String> AUTO_REFRESH = Set.of("PING", "MENU", "MYORDERS", "QUEUE", "NOTICES", "CUSTOMS");
 
     // ---------------------------------------------------------------- 접속 통계 (하루 기준)
     private LocalDate statsDate = LocalDate.now();
@@ -417,9 +417,6 @@ public class CafeServer {
                     send(Protocol.pack(r));
                     break;
                 }
-                case "STAMPS":   // 지금까지 모은 스탬프 수 → OK|개수
-                    ok(String.valueOf(store.stampCount(user.id)));
-                    break;
                 case "CUSTOMS": {   // 나만의 메뉴 목록 → OK|커스텀1|커스텀2|...
                     List<CustomMenu> list = store.customMenus(user.id);
                     String[] r = new String[list.size() + 1];

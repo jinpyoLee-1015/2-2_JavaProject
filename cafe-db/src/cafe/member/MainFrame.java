@@ -33,9 +33,6 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
     private boolean leaving;
 
     private final JLabel queueLabel = new JLabel("현재 대기 - ");
-    // 스탬프 (머리줄): 음료 1잔당 1개, Protocol.STAMP_GOAL 개마다 무료 음료 1잔
-    private final JLabel stampLabel = new JLabel("스탬프 -");
-    private int stamps = -1;   // 아직 못 받았으면 -1
     // 오늘 날짜와 현재 시각 (1초마다 갱신, 분 단위까지 표시)
     private final JLabel clockLabel = new JLabel(" ");
     private final SimpleDateFormat clockFmt = new SimpleDateFormat("yyyy년 MM월 dd일 (E)  HH:mm", java.util.Locale.KOREAN);
@@ -136,13 +133,6 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         clockLabel.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 10));
         updateClock();
         clockTimer.start();
-        stampLabel.setOpaque(true);
-        stampLabel.setBackground(new Color(255, 243, 224));
-        stampLabel.setForeground(new Color(150, 75, 0));
-        stampLabel.setFont(stampLabel.getFont().deriveFont(Font.BOLD));
-        stampLabel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(240, 200, 150)), BorderFactory.createEmptyBorder(2, 8, 2, 8)));
-        stampLabel.setToolTipText("수령 완료된 음료 1잔당 스탬프 1개 (디저트 제외). " + Protocol.STAMP_GOAL + "개마다 무료 음료 1잔!");
         right.add(clockLabel);
         right.add(profile);
         right.add(changePw);
@@ -152,14 +142,6 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         h.add(queueLabel, BorderLayout.CENTER);
         queueLabel.setHorizontalAlignment(SwingConstants.CENTER);
         h.add(right, BorderLayout.EAST);
-        // 둘째 줄: 스탬프 (머리줄이 좁아 따로 한 줄을 쓴다)
-        JPanel stampRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        stampRow.setBorder(BorderFactory.createEmptyBorder(6, 0, 0, 0));
-        stampRow.add(stampLabel);
-        JLabel stampHint = new JLabel("   수령 완료된 음료 1잔당 1개 · " + Protocol.STAMP_GOAL + "개 모으면 무료 음료 1잔");
-        stampHint.setForeground(Color.GRAY);
-        stampRow.add(stampHint);
-        h.add(stampRow, BorderLayout.SOUTH);
         h.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 1, 0, Color.LIGHT_GRAY), h.getBorder()));
         return h;
@@ -329,38 +311,12 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         p.add(new JLabel("요청사항"), g);
         g.gridx = 1; g.gridwidth = 5; g.fill = GridBagConstraints.HORIZONTAL;
         p.add(requestField, g);
-        // 자주 쓰는 요청사항 빠른 입력 버튼 (누르면 요청사항 칸에 이어 붙는다, 직접 입력도 그대로 가능)
-        JPanel quick = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        for (String q : QUICK_REQUESTS) {
-            JButton b = new JButton(q);
-            b.setMargin(new Insets(1, 6, 1, 6));
-            b.setFont(b.getFont().deriveFont(b.getFont().getSize2D() - 1f));
-            b.setFocusable(false);
-            b.addActionListener(e -> appendRequest(q));
-            quick.add(b);
-        }
-        JLabel hint = new JLabel("(가격 변동 없음)");
+        JLabel hint = new JLabel("예) 연하게 · 진하게 · 얼음 적게 · 시럽 추가 (가격 변동 없음)");
         hint.setForeground(Color.GRAY);
         hint.setFont(hint.getFont().deriveFont(hint.getFont().getSize2D() - 1f));
-        quick.add(hint);
         g.gridy = 2; g.gridx = 1; g.fill = GridBagConstraints.NONE;
-        p.add(quick, g);
+        p.add(hint, g);
         return p;
-    }
-
-    /** 요청사항 빠른 입력 버튼 */
-    private static final String[] QUICK_REQUESTS = { "빨대 X", "빨대 2개", "얼음 적게", "연하게", "덜 달게" };
-
-    /** 요청사항 칸에 빠른 입력 문구를 덧붙인다 (이미 있으면 다시 넣지 않고, 최대 길이를 넘으면 안내) */
-    private void appendRequest(String text) {
-        String cur = requestField.getText().trim();
-        for (String part : cur.split(",")) if (part.trim().equals(text)) return;
-        String next = cur.isEmpty() ? text : cur + ", " + text;
-        if (next.length() > Protocol.MAX_REQUEST) {
-            JOptionPane.showMessageDialog(this, "요청사항은 " + Protocol.MAX_REQUEST + "자까지 입력할 수 있어요.");
-            return;
-        }
-        requestField.setText(next);
     }
 
     /** 담기 영역 (폭 고정): 남은 수량 / 합계 / 장바구니 담기. 창 크기와 상관없이 항상 보인다 */
@@ -463,14 +419,10 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         });
         JButton refresh = new JButton("새로고침");
         JButton cancel = new JButton("선택한 주문 취소 (접수 대기만)");
-        JButton reorder = new JButton("다시 주문 (장바구니에 담기)");
-        reorder.setToolTipText("선택한 주문과 같은 메뉴·옵션·요청사항을 지금 가격으로 장바구니에 담습니다");
         refresh.addActionListener(e -> refreshAll());
         cancel.addActionListener(e -> cancelSelected());
-        reorder.addActionListener(e -> reorderSelected());
         JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
         top.add(refresh);
-        top.add(reorder);
         top.add(cancel);
         JPanel p = new JPanel(new BorderLayout());
         p.add(top, BorderLayout.NORTH);
@@ -652,27 +604,6 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         refreshQueue();
         refreshNotices();
         refreshCustoms();
-        refreshStamps();
-    }
-
-    /** 스탬프 수를 받아 머리줄에 표시. 목표 개수를 새로 채우면 축하 안내 */
-    private void refreshStamps() {
-        UiUtil.async(() -> conn.request("STAMPS"), r -> {
-            if (!r[0].equals("OK")) return;
-            int now = Integer.parseInt(r[1]);
-            int goal = Protocol.STAMP_GOAL;
-            boolean reached = stamps >= 0 && now / goal > stamps / goal;
-            stamps = now;
-            int cur = now % goal;
-            StringBuilder dots = new StringBuilder();
-            for (int i = 0; i < goal; i++) dots.append(i < cur ? "●" : "○");
-            int free = now / goal;
-            stampLabel.setText("스탬프 " + dots + " " + cur + "/" + goal + (free > 0 ? "  (무료 음료 " + free + "잔)" : ""));
-            if (reached) {
-                JOptionPane.showMessageDialog(this, "스탬프 " + goal + "개를 모았어요! ☕\n매장에서 무료 음료 1잔으로 교환할 수 있습니다.",
-                        "스탬프 적립", JOptionPane.INFORMATION_MESSAGE);
-            }
-        }, this::onError);
     }
 
     /** 메뉴 표 위 안내줄: 관리자가 정한 인기 BEST 와 신메뉴 (둘 다 없으면 숨김) */
@@ -904,56 +835,6 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         }, this::onError);
     }
 
-    /**
-     * 선택한 지난 주문을 그대로 장바구니에 다시 담는다.
-     * 가격은 지금 메뉴 가격으로 다시 계산하고, 품절·삭제된 메뉴나 재고가 모자란 메뉴는 빼거나 줄인 뒤 알려 준다.
-     */
-    private void reorderSelected() {
-        int r = orderTable.getSelectedRow();
-        if (r < 0 || r >= myOrders.size()) {
-            JOptionPane.showMessageDialog(this, "다시 주문할 주문을 먼저 선택해 주세요.");
-            return;
-        }
-        Order o = myOrders.get(r);
-        List<String> skipped = new ArrayList<>();
-        int added = 0;
-        for (OrderItem it : o.items) {
-            MenuItem m = findMenu(it.menuId);
-            if (m == null || m.isSoldOut()) {
-                skipped.add(it.name + (m == null ? " (판매 종료)" : " (품절)"));
-                continue;
-            }
-            int qty = Math.min(it.qty, availableQty(m));
-            if (qty <= 0) {
-                skipped.add(it.name + " (재고 부족)");
-                continue;
-            }
-            if (qty < it.qty) skipped.add(it.name + " (재고 부족으로 " + qty + "개만 담음)");
-            OrderItem item = new OrderItem(m.id, m.name, it.size, it.shots, qty,
-                    OrderItem.calcUnitPrice(m.price, it.size, it.shots), it.request);
-            boolean merged = false;
-            for (int i = 0; i < cart.size(); i++) {
-                if (cart.get(i).sameAs(item)) {
-                    cart.set(i, cart.get(i).withQty(Math.min(Protocol.MAX_QTY, cart.get(i).qty + qty)));
-                    merged = true;
-                    break;
-                }
-            }
-            if (!merged) cart.add(item);
-            added++;
-        }
-        refreshCart();
-        if (added == 0) {
-            JOptionPane.showMessageDialog(this, "담을 수 있는 메뉴가 없습니다.\n" + String.join("\n", skipped),
-                    "다시 주문", JOptionPane.WARNING_MESSAGE);
-            return;
-        }
-        String msg = "지난 주문을 장바구니에 담았습니다. (지금 가격 기준)";
-        if (!skipped.isEmpty()) msg += "\n\n담지 못한 메뉴:\n" + String.join("\n", skipped);
-        JOptionPane.showMessageDialog(this, msg, "다시 주문", skipped.isEmpty() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
-        tabs.setSelectedIndex(1);
-    }
-
     /** 예상 수령 시각: 지금 + (내 앞 대기 팀 수 + 1) x 주문 1건당 제조 시간 */
     private String expectedTime(int ahead) {
         long ms = System.currentTimeMillis() + (long) (ahead + 1) * Protocol.MINUTES_PER_ORDER * 60_000L;
@@ -1008,7 +889,6 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
                 refreshOrders();
                 refreshQueue();
                 if (f[4].equals(myId)) {
-                    refreshStamps();   // 내 주문이 수령 완료되면 스탬프가 늘어난다
                     Status st = Status.fromName(f[3]);
                     int no = Integer.parseInt(f[2]);
                     // 내가 직접 취소한 주문이면 이미 안내했으므로 건너뛴다

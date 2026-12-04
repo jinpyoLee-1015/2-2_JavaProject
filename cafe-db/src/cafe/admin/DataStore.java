@@ -472,31 +472,6 @@ public class DataStore {
         listeners.forEach(Listener::menuChanged);
     }
 
-    // ---------------------------------------------------------------- 스탬프
-
-    /**
-     * 회원이 지금까지 모은 스탬프 수 = 수령 완료(DONE)된 주문의 음료 수량 합 (디저트 제외).
-     * 주문 기록에서 바로 계산하므로 따로 저장하지 않고, 주문이 취소되면 자동으로 빠진다.
-     */
-    public int stampCount(String memberId) {
-        try (Connection c = DBConnect.get();
-             PreparedStatement ps = c.prepareStatement(
-                     "SELECT COALESCE(SUM(i.qty), 0) FROM orders o JOIN order_items i ON i.order_no = o.order_no"
-                             + " LEFT JOIN menu m ON m.id = i.menu_id"
-                             + " WHERE o.member_id = ? AND o.status = 'DONE'"
-                             + " AND (m.category IS NULL OR m.category <> ?)")) {
-            ps.setString(1, memberId);
-            ps.setString(2, Protocol.STAMP_EXCLUDED_CATEGORY);
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
-            }
-        } catch (SQLException e) {
-            dbError(e);
-            return 0;
-        }
-    }
-
     // ---------------------------------------------------------------- 나만의 커스텀 메뉴
 
     /** 회원의 나만의 메뉴 목록 (먼저 저장한 것부터) */

@@ -105,12 +105,6 @@ public final class Protocol {
      */
     public static final int MAX_CUSTOM_MENUS = 10;
 
-    /**
-     * 스탬프: 수령 완료(DONE)된 주문의 음료 1잔당 1개 (디저트는 제외). STAMP_GOAL 개마다 무료 음료 1잔.
-     *  STAMPS → OK|지금까지 모은 스탬프 수
-     */
-    public static final int STAMP_GOAL = 10;
-    public static final String STAMP_EXCLUDED_CATEGORY = "디저트";
     public static final int MAX_CUSTOM_TITLE = 20;
 
     public static String clean(String s) {
