@@ -184,13 +184,29 @@ public class LoginFrame extends JFrame {
     private void doSignup() {
         JTextField id = new JTextField(14);
         JTextField name = new JTextField(14);
-        JTextField email = new JTextField(14);
+        // 이메일: 아이디 입력 + @ + 도메인 선택 (마지막 항목 "직접 입력"을 고르면 도메인을 직접 쓴다)
+        final String CUSTOM = "직접 입력";
+        JTextField emailId = new JTextField(8);
+        JComboBox<String> domainBox = new JComboBox<>(new String[] { "gmail.com", "naver.com", "sunmoon.ac.kr", CUSTOM });
+        JTextField domainField = new JTextField(14);
+        domainField.setEnabled(false);
+        domainBox.addActionListener(e -> {
+            boolean custom = CUSTOM.equals(domainBox.getSelectedItem());
+            domainField.setEnabled(custom);
+            if (custom) domainField.requestFocusInWindow();
+            else domainField.setText("");
+        });
+        JPanel emailRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        emailRow.add(emailId);
+        emailRow.add(new JLabel("@"));
+        emailRow.add(domainBox);
         JPasswordField pw = new JPasswordField(14);
         JPasswordField pw2 = new JPasswordField(14);
         JPanel p = new JPanel(new GridLayout(0, 2, 6, 6));
         p.add(new JLabel("학번 (숫자 " + Protocol.STUDENT_ID_LENGTH + "자리)")); p.add(id);
         p.add(new JLabel("이름")); p.add(name);
-        p.add(new JLabel("이메일")); p.add(email);
+        p.add(new JLabel("이메일")); p.add(emailRow);
+        p.add(new JLabel("도메인 직접 입력")); p.add(domainField);
         p.add(new JLabel("비밀번호 (4자 이상)")); p.add(pw);
         p.add(new JLabel("비밀번호 확인")); p.add(pw2);
         JCheckBox show = new JCheckBox("비밀번호 표시");
@@ -208,6 +224,17 @@ public class LoginFrame extends JFrame {
             JOptionPane.showMessageDialog(this, Protocol.STUDENT_ID_ERROR, "가입 실패", JOptionPane.WARNING_MESSAGE);
             return;
         }
+        String local = emailId.getText().trim();
+        String domain = CUSTOM.equals(domainBox.getSelectedItem())
+                ? domainField.getText().trim().replaceFirst("^@+", "")
+                : (String) domainBox.getSelectedItem();
+        if (local.isEmpty() || local.contains("@") || domain.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "이메일을 정확히 입력해 주세요.\n(@ 앞에는 아이디만 쓰고, 도메인은 목록에서 고르거나 직접 입력해 주세요.)",
+                    "가입 실패", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        String emailText = local + "@" + domain;
         String a = new String(pw.getPassword());
         if (!a.equals(new String(pw2.getPassword()))) {
             JOptionPane.showMessageDialog(this, "비밀번호 확인이 일치하지 않습니다.");
@@ -216,7 +243,7 @@ public class LoginFrame extends JFrame {
         busy(true, "가입 처리 중...");
         UiUtil.async(() -> {
             try (ServerConnection conn = connect()) {
-                return conn.request("SIGNUP", id.getText(), name.getText(), email.getText(), a);
+                return conn.request("SIGNUP", id.getText(), name.getText(), emailText, a);
             }
         }, r -> {
             busy(false, " ");
