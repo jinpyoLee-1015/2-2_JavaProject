@@ -67,6 +67,12 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
 
     // 베스트·신메뉴 안내줄 (메뉴 표 위)
     private final JLabel highlightLabel = new JLabel(" ");
+    // 메뉴 카드 (이미지 · 이름 · 가격 · 상태). 선택·검색·카테고리 필터는 화면에 안 보이는 menuTable 이 그대로 맡고,
+    // 카드는 menuTable 에 보이는 행을 그대로 그려 준다 (카드를 누르면 menuTable 의 그 행이 선택된다)
+    private static final int CARD_W = 150, CARD_H = 184, CARD_IMG = 88;
+    private final JPanel cardGrid = new JPanel(new GridLayout(0, 5, 10, 10));
+    private final List<JPanel> cards = new ArrayList<>();   // 화면 순서 = menuTable 의 보이는 행 순서
+    private JScrollPane cardScroll;
     private final JButton saveCustomBtn = new JButton("나만의 메뉴로 저장");
 
     // 나만의 메뉴 탭
@@ -178,7 +184,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
                 return comp;
             }
         });
-        menuTable.getSelectionModel().addListSelectionListener(e -> updateMenuControls());
+        menuTable.getSelectionModel().addListSelectionListener(e -> { updateMenuControls(); updateCardSelection(); });
         sizeBox.addActionListener(e -> updateMenuControls());
         shotSpin.addChangeListener(e -> updateMenuControls());
         qtySpin.addChangeListener(e -> updateMenuControls());
@@ -186,11 +192,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         // 메뉴를 더블클릭해도 장바구니에 담기 (품절이면 안내만 한다)
         menuTable.addMouseListener(new java.awt.event.MouseAdapter() {
             @Override public void mouseClicked(java.awt.event.MouseEvent e) {
-                if (e.getClickCount() != 2 || !SwingUtilities.isLeftMouseButton(e)) return;
-                MenuItem m = selectedMenu();
-                if (m == null) return;
-                if (m.isSoldOut()) JOptionPane.showMessageDialog(MainFrame.this, "품절된 메뉴입니다.");
-                else addToCart();
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) menuDoubleClicked();
             }
         });
 
@@ -242,9 +244,130 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
 
         JPanel p = new JPanel(new BorderLayout());
         p.add(top, BorderLayout.NORTH);
-        p.add(new JScrollPane(menuTable), BorderLayout.CENTER);
+        p.add(buildCardArea(), BorderLayout.CENTER);
         p.add(south, BorderLayout.SOUTH);
         return p;
+    }
+
+    /** 메뉴를 더블클릭하면 장바구니에 담기 (품절이면 안내만 한다) */
+    private void menuDoubleClicked() {
+        MenuItem m = selectedMenu();
+        if (m == null) return;
+        if (m.isSoldOut()) JOptionPane.showMessageDialog(this, "품절된 메뉴입니다.");
+        else addToCart();
+    }
+
+    // ---------------------------------------------------------------- 메뉴 카드
+
+    private JComponent buildCardArea() {
+        JPanel holder = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 10));   // 카드가 늘어나지 않게 감싼다
+        holder.setBackground(Color.WHITE);
+        cardGrid.setOpaque(false);
+        holder.add(cardGrid);
+        cardScroll = new JScrollPane(holder, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+                ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        cardScroll.getVerticalScrollBar().setUnitIncrement(24);
+        cardScroll.getViewport().setBackground(Color.WHITE);
+        // 창 폭에 맞춰 한 줄에 들어갈 카드 수를 다시 정한다
+        cardScroll.getViewport().addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override public void componentResized(java.awt.event.ComponentEvent e) { updateCardColumns(); }
+        });
+        return cardScroll;
+    }
+
+    private void updateCardColumns() {
+        if (cardScroll == null) return;
+        int width = cardScroll.getViewport().getWidth();
+        int cols = Math.max(1, (width - 20) / (CARD_W + 10));
+        GridLayout gl = (GridLayout) cardGrid.getLayout();
+        if (gl.getColumns() != cols) {
+            gl.setColumns(cols);
+            cardGrid.revalidate();
+        }
+    }
+
+    /** menuTable 에 지금 보이는 행(검색·카테고리 필터 적용 후)으로 카드를 다시 만든다 */
+    private void renderCards() {
+        cardGrid.removeAll();
+        cards.clear();
+        for (int v = 0; v < menuTable.getRowCount(); v++) {
+            int idx = menuTable.convertRowIndexToModel(v);
+            if (idx >= menu.size()) continue;
+            JPanel card = makeCard(menu.get(idx), v);
+            cards.add(card);
+            cardGrid.add(card);
+        }
+        if (cards.isEmpty()) {
+            JLabel none = new JLabel(menu.isEmpty() ? "메뉴를 불러오는 중..." : "조건에 맞는 메뉴가 없습니다.");
+            none.setForeground(Color.GRAY);
+            cardGrid.add(none);
+        }
+        updateCardColumns();
+        updateCardSelection();
+        cardGrid.revalidate();
+        cardGrid.repaint();
+    }
+
+    /** 카드 한 장: 이미지 → 이름 → 가격 → 상태 (위에서 아래로) */
+    private JPanel makeCard(MenuItem m, int viewRow) {
+        boolean sold = m.isSoldOut();
+        JPanel c = new JPanel();
+        c.setLayout(new BoxLayout(c, BoxLayout.Y_AXIS));
+        c.setBackground(Color.WHITE);
+        Dimension d = new Dimension(CARD_W, CARD_H);
+        c.setPreferredSize(d);
+        c.setMinimumSize(d);
+        c.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        c.setToolTipText(sold ? m.name + " (품절)" : m.name + " - 더블클릭하면 장바구니에 담깁니다");
+
+        JLabel img = new JLabel(MenuImage.get(m.name, CARD_IMG, sold));
+        String nameHtml = "<html><center>"
+                + (m.isBest() && !sold ? "<font color='#c85a00'><b>BEST</b></font> " : "")
+                + (m.isNew && !sold ? "<font color='#14823c'><b>NEW</b></font> " : "")
+                + "<b>" + esc(m.name) + "</b></center></html>";
+        JLabel name = new JLabel(nameHtml);
+        JLabel price = new JLabel(UiUtil.won(m.price));
+        String state;
+        Color stateColor;
+        if (sold) { state = "품절"; stateColor = Color.GRAY; }
+        else if (m.stock <= Protocol.LOW_STOCK) { state = "품절 임박"; stateColor = new Color(190, 30, 30); }
+        else { state = "주문 가능"; stateColor = new Color(30, 120, 55); }
+        JLabel status = new JLabel(state);
+        status.setForeground(stateColor);
+        status.setFont(status.getFont().deriveFont(Font.BOLD));
+        if (sold) { name.setForeground(Color.GRAY); price.setForeground(Color.GRAY); }
+
+        c.add(Box.createVerticalStrut(6));
+        for (JComponent x : new JComponent[] { img, name, price, status }) {
+            x.setAlignmentX(Component.CENTER_ALIGNMENT);
+            if (x instanceof JLabel) ((JLabel) x).setHorizontalAlignment(SwingConstants.CENTER);
+            Dimension pref = x.getPreferredSize();   // 카드 폭 안에서 가운데 정렬 (넓게 늘어나지 않게)
+            x.setMaximumSize(new Dimension(Math.min(pref.width, CARD_W - 12), pref.height));
+            c.add(x);
+            c.add(Box.createVerticalStrut(x == img ? 6 : 2));
+        }
+        c.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mousePressed(java.awt.event.MouseEvent e) {
+                if (viewRow < menuTable.getRowCount()) menuTable.setRowSelectionInterval(viewRow, viewRow);
+            }
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) menuDoubleClicked();
+            }
+        });
+        return c;
+    }
+
+    /** 선택된 카드는 파란 테두리와 연한 파란 배경으로 표시 */
+    private void updateCardSelection() {
+        int sel = menuTable.getSelectedRow();
+        for (int i = 0; i < cards.size(); i++) {
+            boolean on = i == sel;
+            JPanel c = cards.get(i);
+            c.setBackground(on ? new Color(232, 241, 255) : Color.WHITE);
+            c.setBorder(on ? BorderFactory.createLineBorder(new Color(60, 120, 220), 2)
+                           : BorderFactory.createLineBorder(new Color(225, 225, 225), 1));
+        }
+        if (sel >= 0 && sel < cards.size()) cards.get(sel).scrollRectToVisible(new Rectangle(0, 0, CARD_W, CARD_H));
     }
 
     /** 나만의 메뉴 탭: 저장해 둔 메뉴+옵션을 골라 한 번에 장바구니에 담거나 바로 주문 */
@@ -443,6 +566,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         if (!q.isEmpty()) filters.add(RowFilter.regexFilter("(?i)" + java.util.regex.Pattern.quote(q), 0, 1));
         menuSorter.setRowFilter(filters.isEmpty() ? null : RowFilter.andFilter(filters));
         updateMenuControls();
+        renderCards();   // 걸러진 메뉴로 카드 다시 그리기
     }
 
     /** 메뉴에 있는 카테고리로 선택 목록을 다시 만든다 (고르고 있던 카테고리는 유지) */
