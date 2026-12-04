@@ -148,6 +148,9 @@ public class AdminFrame extends JFrame {
         noticeBar.add(new JLabel("공지"));
         noticeBar.add(noticeField);
         noticeBar.add(noticeBtn);
+        JButton orderLimitNoticeBtn = new JButton("주문 제한 알림 보내기");
+        noticeBar.add(orderLimitNoticeBtn);
+        orderLimitNoticeBtn.addActionListener(e -> sendOrderLimitNotice());
         noticeBtn.addActionListener(e -> sendNotice());
         noticeField.addActionListener(e -> sendNotice());   // 입력칸에서 Enter 로도 전송
         JPanel top = new JPanel(new BorderLayout());
@@ -158,7 +161,22 @@ public class AdminFrame extends JFrame {
     }
     /** 입력한 공지를 접속 중인 회원에게 전송 */
     private void sendNotice() {
-        String err = server.sendNotice(noticeField.getText());
+        publishNotice(noticeField.getText());
+    }
+
+    private void sendOrderLimitNotice() {
+        String reason = noticeField.getText().trim();
+        if (reason.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "공지 입력칸에 주문 제한 사유를 입력해 주세요.",
+                    "주문 제한 알림", JOptionPane.WARNING_MESSAGE);
+            noticeField.requestFocusInWindow();
+            return;
+        }
+        publishNotice("[주문 제한 안내] " + reason);
+    }
+
+    private void publishNotice(String message) {
+        String err = server.sendNotice(message);
         if (err != null) {
             JOptionPane.showMessageDialog(this, err, "공지", JOptionPane.WARNING_MESSAGE);
             return;
