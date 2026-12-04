@@ -34,6 +34,18 @@ public final class MenuImage {
         FILES.put("레몬에이드", "lemonade");
         FILES.put("아이스티", "iced_tea");
         FILES.put("크로플", "croffle");
+        FILES.put("에스프레소", "espresso");
+        FILES.put("콜드브루", "cold_brew");
+        FILES.put("카라멜마키아토", "caramel_macchiato");
+        FILES.put("돌체라떼", "dolce_latte");
+        FILES.put("녹차라떼", "green_tea_latte");
+        FILES.put("고구마라떼", "sweet_potato_latte");
+        FILES.put("자몽에이드", "grapefruit_ade");
+        FILES.put("청포도에이드", "green_grape_ade");
+        FILES.put("캐모마일티", "chamomile_tea");
+        FILES.put("얼그레이티", "earl_grey_tea");
+        FILES.put("치즈케이크", "cheesecake");
+        FILES.put("초코쿠키", "choco_cookie");
     }
     private static final Map<String, ImageIcon> CACHE = new HashMap<>();
 

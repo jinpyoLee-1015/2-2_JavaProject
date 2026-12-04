@@ -69,7 +69,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
     private final JLabel highlightLabel = new JLabel(" ");
     // 메뉴 카드 (이미지 · 이름 · 가격 · 상태). 선택·검색·카테고리 필터는 화면에 안 보이는 menuTable 이 그대로 맡고,
     // 카드는 menuTable 에 보이는 행을 그대로 그려 준다 (카드를 누르면 menuTable 의 그 행이 선택된다)
-    private static final int CARD_W = 150, CARD_H = 184, CARD_IMG = 88;
+    private static final int CARD_W = 150, CARD_H = 204, CARD_IMG = 88;
     private final JPanel cardGrid = new JPanel(new GridLayout(0, 5, 10, 10));
     private final List<JPanel> cards = new ArrayList<>();   // 화면 순서 = menuTable 의 보이는 행 순서
     private JScrollPane cardScroll;
@@ -321,6 +321,7 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         c.setToolTipText(sold ? m.name + " (품절)" : m.name + " - 더블클릭하면 장바구니에 담깁니다");
 
         JLabel img = new JLabel(MenuImage.get(m.name, CARD_IMG, sold));
+        // 이름 칸의 폭을 아래에서 고정하므로, 긴 이름은 그 폭 안에서 두 줄로 줄바꿈된다
         String nameHtml = "<html><center>"
                 + (m.isBest() && !sold ? "<font color='#c85a00'><b>BEST</b></font> " : "")
                 + (m.isNew && !sold ? "<font color='#14823c'><b>NEW</b></font> " : "")
@@ -337,14 +338,21 @@ public class MainFrame extends JFrame implements ServerConnection.PushListener {
         status.setFont(status.getFont().deriveFont(Font.BOLD));
         if (sold) { name.setForeground(Color.GRAY); price.setForeground(Color.GRAY); }
 
+        // 글자 칸은 카드 폭 전체를 쓰고 높이도 넉넉히 고정한다.
+        // (화면에 붙기 전에 잰 크기로 최대 크기를 정하면, 실제 글꼴 렌더링 폭이 조금 더 넓어서
+        //  이름이 위아래로 잘리거나 '2,500...' 처럼 말줄임표가 생겼다)
+        int line = name.getFontMetrics(name.getFont().deriveFont(Font.BOLD)).getHeight();
         c.add(Box.createVerticalStrut(6));
         for (JComponent x : new JComponent[] { img, name, price, status }) {
             x.setAlignmentX(Component.CENTER_ALIGNMENT);
             if (x instanceof JLabel) ((JLabel) x).setHorizontalAlignment(SwingConstants.CENTER);
-            Dimension pref = x.getPreferredSize();   // 카드 폭 안에서 가운데 정렬 (넓게 늘어나지 않게)
-            x.setMaximumSize(new Dimension(Math.min(pref.width, CARD_W - 12), pref.height));
+            Dimension size = x == img ? x.getPreferredSize()
+                    : new Dimension(CARD_W - 8, x == name ? line * 2 + 2 : line + 2);   // 이름은 두 줄까지
+            x.setPreferredSize(size);
+            x.setMinimumSize(size);
+            x.setMaximumSize(size);
             c.add(x);
-            c.add(Box.createVerticalStrut(x == img ? 6 : 2));
+            c.add(Box.createVerticalStrut(x == img ? 4 : 1));
         }
         c.addMouseListener(new java.awt.event.MouseAdapter() {
             @Override public void mousePressed(java.awt.event.MouseEvent e) {
